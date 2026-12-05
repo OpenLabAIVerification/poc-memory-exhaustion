@@ -107,6 +107,7 @@ Every choice of stack, hardware and scope lands here, with its reason.
 
 | Date | Decision | Why |
 |---|---|---|
+| 2026-12-02 | PyTorch synthetic full-model pretraining; no inference; 10 GiB lockdown state | Maintainer-selected training-slowdown experiment with baseline-calibrated deadlines. |
 | 2026-12-01 | Qwen2.5-32B-Instruct BF16; vLLM deterministic offline; 200 synthetic prompts | Maintainer-selected inference comparison alongside DRSample challenges. |
 | 2026-11-30 | Rust + CUDA C++; one H100; timed fixed-state challenges | Maintainer-selected replacement for local CPU experiments. |
 | 2026-11-23 | Rust; 1 GiB host-RAM label state; full-reference verifier | Maintainer-selected local baseline before accelerator access. |
@@ -413,3 +414,161 @@ vLLM release. After updating the project, repair an existing environment with
 check dependency consistency with `.venv-qwen/bin/python -m pip check`.
 The installer uses python3 by default; set QWEN_PYTHON to select another
 interpreter. Use Python 3.11 or 3.12 for the pinned inference stack.
+
+## Lockdown training experiment
+
+```sh
+bash scripts/lockdown.sh install
+bash scripts/lockdown.sh run
+bash scripts/lockdown.sh summary RUN_DIRECTORY
+```
+
+This path never starts inference or vLLM. It uses an isolated PyTorch 2.8.0
+environment and the synthetic full-model causal-transformer workload in
+configs/lockdown.json. No model download is needed. The default has eight
+layers, width 512, eight heads, FFN 2048, vocabulary 8192, tied embeddings and
+learned positions. Its exact parameter count is recorded at runtime.
+Data consists of deterministic periodic integer-token sequences; it is a
+synthetic compute workload, not an NLP quality evaluation. Loss must be finite
+and parameters must change. BF16 autocast uses FP32 parameters/AdamW state.
+
+Each seed uses identical initialization and data across bare, resident and
+host-offload training. There are ten warmup and 200 measured optimizer steps,
+with microbatch four, four accumulation steps and sequence length 512.
+Loss-bearing tokens are counted as batch times sequence-minus-one.
+Training timing includes optimizer work, synchronized microbatches, progress
+recording and configured pacing pauses, and excludes loading and warmup.
+The pause defaults to zero. Batch size is fixed, not optimized per policy;
+these are tested attacks, not a claim about the strongest possible adversary.
+
+Three independent challenge-only sessions each provide 200 measured responses
+after ten warmups. The frozen deadline is 1.25 times the largest session's
+nearest-rank p99. An independent warmed 100-round holdout must pass; failure
+stops the experiment without widening the deadline. The 30-second execution
+timeout is separate from this acceptance deadline. Back-to-back challenges
+allow one in flight; measured dispatch gaps are reported. Training is covered
+from before its measured start through the final synchronized update.
+
+The default state is 10 GiB, leaving much of the H100 available for training.
+Resident and basic synchronous host-offload policies are tested. Every wrong,
+late or missing measured response fails that policy. Failed-policy throughput
+is retained but receives no passing slowdown score. Slowdown compares each
+attack with its seed's bare-training tokens/s. Scores remain provisional until
+all verification completes; they are not universal slowdown guarantees.
+
+After each session, the prover and trainer terminate. A verifier-controlled
+resident GPU worker replays its recorded nonces. Three random responses across
+the entire experiment also undergo independent CPU checks. GPU replay shares
+the challenge implementation, so CPU spot checks do not establish exhaustive
+implementation independence. Reference execution is trusted; no hardware
+attestation against a hostile operator is provided.
+
+Every run retains its own state file, configurations, round records, losses,
+training progress, source hashes and available device/dependency metadata.
+Filesystem-space checks do not measure account quota. Request at least 64 GiB
+host RAM and enough disk quota for a new 10 GiB state. GPU memory checks are
+conservative estimates; allocation failures are preserved. Prefer a Slurm batch
+allocation or tmux session for long runs. Existing experiments are unaffected.
+
+Local validation covers deadline boundaries, nearest-rank p99, token accounting
+and a test-double protocol/timeout exchange. PyTorch is not installed in the
+local development environment; tiny-model CPU training and full H100 validation
+remain unrun. A CPU-only training worker can be exercised with a tiny custom
+training configuration setting device to cpu; it is not a GPU measurement.
+No training-slowdown results have yet been measured. Optimized offload, partial
+residency and recomputation are still separate future attacks.
+
+### Paced resident training
+
+```sh
+bash scripts/lockdown.sh pace
+# Reuse an existing compatible environment instead of installing another:
+LOCKDOWN_PYTHON=.venv-qwen/bin/python bash scripts/lockdown.sh pace
+```
+
+This mode fixes one freshly calibrated deadline for all candidates. It sweeps
+synchronized-microbatch pauses of 0, 0.25, 0.5, 1, 2, 4, 8, 16, 32, 64, 128 and
+256 ms, using seed 101, ten warmup and twenty measured optimizer steps per
+candidate. Every candidate runs; there is no monotonicity assumption. Pauses
+are inside training timing and also apply during warmup. Model, global batch,
+optimizer and data generator remain unchanged. Current offload is excluded.
+
+The fastest measured passing search candidate is selected by tokens/s. It then
+runs 200 measured steps for each configured confirmation seed (0, 1, 2). Each
+confirmation is bracketed by bare-training runs with the same seed. The paired
+bare rate is their combined token count divided by combined elapsed time.
+A confirmation's slowdown is reported only when it passes. Any failed
+confirmation makes the selected setting unconfirmed; no fallback is chosen.
+If no candidate passes, that is the result rather than a widened deadline.
+
+A final independent idle holdout flags calibration drift. All responses are
+GPU-replayed and three randomly selected responses are CPU-checked before final
+status. Neither pause selection nor any local utility test establishes that a
+passing H100 training attack exists. The new hardware experiment is unrun.
+
+Round records now append through a bounded background writer instead of
+rewriting full history between responses. Queue overflow or writer failure is
+an error. Final JSON summaries remain compatible; append records preserve
+partial diagnostic history, and GPU verification results are in final round
+records. Actual dispatch gaps are still reported, without timing subtraction.
+No code can guarantee uninterrupted challenge dispatch under host scheduling.
+
+Run a hardware smoke test first with
+`LOCKDOWN_PYTHON=.venv-qwen/bin/python bash scripts/lockdown.sh pace configs/lockdown-pace-smoke.json`.
+It uses a smaller model/state and shortened calibration to exercise the flow;
+its verdicts are not comparable to the full 10 GiB experiment. A no-passing
+candidate outcome is valid in the smoke test too.
+
+### Near-capacity HBM batch experiment
+
+Submit from the login node after copying the complete project and preparing the
+Python environment. No interactive srun or tmux session is needed:
+
+```sh
+LOCKDOWN_PYTHON=.venv-qwen/bin/python bash scripts/lockdown.sh submit-capacity --smoke
+# After the smoke job succeeds, submit the actual capacity sweep:
+LOCKDOWN_PYTHON=.venv-qwen/bin/python bash scripts/lockdown.sh submit-capacity
+bash scripts/lockdown.sh status JOB_ID
+bash scripts/lockdown.sh summary RESULTS_DIRECTORY
+```
+
+Submission returns a job ID; the laptop can then disconnect. Slurm runs one
+sequential batch job with one GPU, eight CPUs, 256 GiB host RAM and a 12-hour
+limit. Pass --partition, --nodelist or --time to override scheduling options.
+Cluster partition limits may require a different wall time. Node selection is
+provided at submission rather than committed to the project. Source changes
+after submission cause explicit rejection; keep the project unchanged until
+the job starts. The Python environment is resolved inside the batch job.
+
+The full sweep targets remaining-HBM allowances of 8, 4 and 2 GiB after CUDA
+context initialization and worker buffers. Sizes are rounded down to whole MiB.
+This tests capacity pressure, not bandwidth saturation. Capacity telemetry
+includes worker free/total memory after allocation and training-worker free/total
+memory after warmup and at completion. These counters are observations, not
+attestation against a dishonest operator.
+
+One maximum-sized state is generated in a private /dev/shm directory and its
+prefixes are reused. Prefix commitments are separate. Incremental SHA-256,
+buffered generation writes and streamed CPU reference scans remove extra
+whole-state hashing copies. At most approximately two state-sized host
+allocations coexist in normal setup or evaluation. The full job requires enough
+RAM-backed filesystem capacity (roughly 90 GiB on the previously observed H100),
+available host RAM and job memory budget. There is no fallback to home storage.
+Ephemeral state is removed on normal exit and catchable termination; SIGKILL
+or node failure cannot run cleanup code. Summaries and diagnostics persist.
+
+At each point, resident state is allocated before the trainer. Calibration,
+independent holdout, pacing search, three-seed confirmations and final holdout
+are repeated. Bare-training brackets are also repeated at each point to avoid
+assuming constant bare throughput over the entire sweep. A training allocation
+failure marks that fixed configuration capacity-infeasible, not impossible for
+all attackers. Other point failures are retained and subsequent points proceed.
+State generation information, commitments, configuration and source hashes
+support regeneration without retaining the RAM-backed artifact.
+
+The --smoke job caps state at 1 MiB and uses a small model and shortened runs;
+it does not establish near-capacity behavior. Both the actual Slurm workflow
+and near-capacity H100 execution remain unvalidated locally. Numerical sizing,
+source-change detection, streamed SHA and prefix reference behavior have CPU
+checks. GPU memory allocation, cancellation and CUDA prefix handling require
+hardware testing before results can be reported.

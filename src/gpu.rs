@@ -14,6 +14,7 @@ pub fn parse(s: &str) -> Result<Hash, String> {
     }
     Ok(h)
 }
+#[cfg(test)]
 pub fn response(data: &[u8], commit: &Hash, nonce: &Hash) -> Result<Hash, String> {
     if data.is_empty() || data.len() % 32 != 0 {
         return Err("invalid state size".into());
@@ -48,28 +49,24 @@ fn run(a: &[String]) -> Result<(), String> {
             let n = a[2].parse::<usize>().map_err(|e| e.to_string())?;
             let seed = parse(&a[3])?;
             let labels = drsample::state(&seed, n)?;
-            let bytes: Vec<u8> = labels.iter().flatten().copied().collect();
-            let mut f = fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&a[4])
-                .map_err(|e| e.to_string())?;
+            let mut f=std::io::BufWriter::with_capacity(1024*1024,fs::OpenOptions::new().write(true).create_new(true).open(&a[4]).map_err(|e|e.to_string())?);
             use std::io::Write;
-            f.write_all(&bytes).map_err(|e| e.to_string())?;
-            println!(
-                "state_bytes={} commitment={}",
-                bytes.len(),
-                hex(&hash(&bytes))
-            );
+            let mut h=crate::stream_hash::Sha::new();
+            for label in &labels {f.write_all(label).map_err(|e|e.to_string())?;h.update(label);}
+            f.flush().map_err(|e|e.to_string())?;
+            println!("state_bytes={} commitment={}",labels.len()*32,hex(&h.finish()));
             Ok(())
         }
         "gpu-cpu-worker" => {
-            if a.len() != 3 {
+            if a.len() != 3 && a.len()!=4 {
                 return Err("gpu-cpu-worker FILE".into());
             }
-            let data = fs::read(&a[2]).map_err(|e| e.to_string())?;
-            let commit = hash(&data);
-            println!("READY {} {}", data.len(), hex(&commit));
+            use std::io::{Read,Seek};
+            let size=if a.len()==4{a[3].parse::<u64>().map_err(|e|e.to_string())?}else{fs::metadata(&a[2]).map_err(|e|e.to_string())?.len()};
+            if size==0 || size%32!=0 || fs::metadata(&a[2]).map_err(|e|e.to_string())?.len()<size{return Err("invalid prefix length".into())}
+            let mut file=fs::File::open(&a[2]).map_err(|e|e.to_string())?;
+            let commit=crate::stream_hash::reader((&mut file).take(size)).map_err(|e|e.to_string())?;
+            println!("READY {} {}", size, hex(&commit));
             for line in io::stdin().lock().lines() {
                 let l = line.map_err(|e| e.to_string())?;
                 let words: Vec<_> = l.split_whitespace().collect();
@@ -77,7 +74,7 @@ fn run(a: &[String]) -> Result<(), String> {
                     return Err("expected ROUND NONCE".into());
                 }
                 let nonce = parse(words[1])?;
-                println!("{} {}", words[0], hex(&response(&data, &commit, &nonce)?));
+                println!("{} {}", words[0], {file.rewind().map_err(|e|e.to_string())?;let mut answer=[0u8;32];let mut b=vec![0;1024*1024];let mut offset=0u64;while offset<size{let n=(size-offset).min(b.len() as u64) as usize;file.read_exact(&mut b[..n]).map_err(|e|e.to_string())?;for (i,label) in b[..n].chunks_exact(32).enumerate(){let digest=crate::tagged(50,&[&commit,&nonce,&(offset/32+i as u64).to_le_bytes(),label]);for j in 0..32{answer[j]^=digest[j]}}offset+=n as u64;}hex(&answer)});
             }
             Ok(())
         }

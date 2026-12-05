@@ -49,3 +49,9 @@ H100 build: `bash scripts/build_cuda.sh`. Runner: `python3 scripts/h100.py confi
 Packaged H100 run: `bash scripts/h100.sh run 1g`. Summary: `bash scripts/h100.sh summary RESULTS_DIRECTORY`. Runner tests: `python3 scripts/test_h100_project.py`.
 
 Qwen environment: `bash scripts/qwen.sh install`. Download: `bash scripts/qwen.sh prepare`. Compare: `bash scripts/qwen.sh compare`. Tests: `python3 scripts/test_qwen.py`.
+
+Lockdown environment: `bash scripts/lockdown.sh install`. Run: `bash scripts/lockdown.sh run`. Summary: `bash scripts/lockdown.sh summary RUN_DIRECTORY`. Tests: `python3 scripts/test_lockdown.py`.
+
+Resident pacing sweep: `bash scripts/lockdown.sh pace`. Use `LOCKDOWN_PYTHON=.venv-qwen/bin/python` to reuse the existing inference environment without loading inference.
+
+Capacity batch: `bash scripts/lockdown.sh submit-capacity [--smoke]`. Status: `bash scripts/lockdown.sh status JOB_ID`. Tests: `python3 scripts/test_capacity.py`.

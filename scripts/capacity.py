@@ -1,0 +1,82 @@
+"""Near-capacity experiment and Slurm submission. No bandwidth claim."""
+import argparse,hashlib,json,os,pathlib,re,shutil,signal,subprocess,sys,tempfile,uuid
+from qwen import ROOT,save,load
+
+def sources():
+ paths=[p for directory in ['src','cuda','scripts','configs'] for p in (ROOT/directory).glob('*') if p.is_file()]
+ paths += [ROOT/'Cargo.toml',ROOT/'Cargo.lock']
+ return {str(p.relative_to(ROOT)):hashlib.sha256(p.read_bytes()).hexdigest() for p in paths}
+def sizing(free,remaining):
+ size=(free-remaining-96)//(1024**2)*1024**2
+ if size<=0:raise ValueError('insufficient HBM')
+ return size
+
+def execute(folder):
+ from lockdown import run,TrainingCapacityError
+ manifest=load(folder/'submission.json')
+ if sources()!=manifest['sources']:raise RuntimeError('source changed after submission')
+ subprocess.run(['cargo','build','--release'],check=True);subprocess.run(['bash','scripts/build_cuda.sh'],check=True)
+ info=subprocess.check_output(['target/h100-worker','--inspect'],text=True)
+ if 'H100' not in info:raise RuntimeError('capacity experiment requires H100')
+ (folder/'device.txt').write_text(info)
+ free=int(re.search(r'free_bytes=(\d+)',info)[1]);total=int(re.search(r'total_bytes=(\d+)',info)[1]);sizes=[sizing(free,g*1024**3) for g in manifest['remaining_gib']];sizes=[min(size,1024**2) for size in sizes] if manifest.get('smoke') else sizes;maximum=max(sizes)
+ if shutil.disk_usage('/dev/shm').free<maximum+1024**3:raise RuntimeError('RAM-backed filesystem too small; no disk fallback')
+ available=next(int(l.split()[1])*1024 for l in pathlib.Path('/proc/meminfo').read_text().splitlines() if l.startswith('MemAvailable:'))
+ if available<2*maximum+8*1024**3:raise RuntimeError('insufficient host RAM')
+ # Check the job cgroup where available; capture only numerical limits.
+ for line in pathlib.Path('/proc/self/cgroup').read_text().splitlines():
+  if line.startswith('0::'):
+   cg=pathlib.Path('/sys/fs/cgroup')/line.split('::',1)[1].lstrip('/')
+   if (cg/'memory.max').exists():
+    limit=(cg/'memory.max').read_text().strip();used=int((cg/'memory.current').read_text())
+    if limit!='max' and int(limit)-used<2*maximum+8*1024**3:raise RuntimeError('Slurm cgroup host-memory limit too small')
+ config=manifest['config'];reports=[]
+ def terminate(signum,frame):raise KeyboardInterrupt('batch termination requested')
+ signal.signal(signal.SIGTERM,terminate)
+ with tempfile.TemporaryDirectory(prefix='lockdown-capacity-',dir='/dev/shm') as tmp:
+  state=pathlib.Path(tmp)/'state.bin'
+  with (folder/'setup.txt').open('w') as log:subprocess.run(['target/release/memory-poc','gpu-setup',str(maximum//32),config['setup_seed'],str(state)],stdout=log,check=True)
+  for remaining,size in zip(manifest['remaining_gib'],sizes):
+   c=dict(config,state_bytes=size,state_file=str(state),capacity_mode=True,worker_reserve_bytes=0)
+   cfg=folder/f'leave-{remaining}g.json';save(cfg,c)
+   try:
+    result=run(str(cfg),paced=True);summary=load(result/'summary.json');reports.append({'remaining_target_gib':remaining,'state_bytes':size,'state_fraction_total':size/total,'smoke':manifest.get('smoke',False),'status':summary['pacing_result'],'deadline_ns':summary['deadline_ns'],'result_directory':str(result.relative_to(ROOT)),'runs':summary['runs']})
+   except TrainingCapacityError:
+    reports.append({'remaining_target_gib':remaining,'state_bytes':size,'status':'training capacity-infeasible','claim':'Only this fixed training configuration failed allocation'})
+   except Exception as e:
+    reports.append({'remaining_target_gib':remaining,'state_bytes':size,'status':'failed','error':type(e).__name__,'message':str(e)})
+   save(folder/'capacity-summary.json',{'status':'provisional','points':reports})
+ save(folder/'capacity-summary.json',{'status':'complete','points':reports})
+ print('Results:',folder,flush=True)
+
+def main():
+ os.chdir(ROOT);p=argparse.ArgumentParser();p.add_argument('command',choices=['submit','execute','status','summary']);p.add_argument('value',nargs='?');p.add_argument('--smoke',action='store_true');p.add_argument('--partition');p.add_argument('--nodelist');p.add_argument('--time',default='12:00:00');p.add_argument('--config',default='configs/lockdown.json');p.add_argument('--remaining-gib',type=int,nargs='+',default=[8,4,2]);a=p.parse_args()
+ if a.command=='submit':
+  folder=ROOT/'results'/('capacity-'+uuid.uuid4().hex[:12]);folder.mkdir(parents=True)
+  config=load(ROOT/('configs/lockdown-pace-smoke.json' if a.smoke else a.config))
+  save(folder/'submission.json',{'sources':sources(),'config':config,'remaining_gib':a.remaining_gib,'smoke':a.smoke})
+  cmd=['sbatch','--parsable','--gpus=1','--cpus-per-task=8','--mem=256G','--time='+a.time,'--chdir='+str(ROOT),'--output='+str(folder/'job.log')]
+  if a.partition:cmd+=['--partition='+a.partition]
+  if a.nodelist:cmd+=['--nodelist='+a.nodelist]
+  cmd+=['scripts/lockdown_batch.sh',str(ROOT),str(folder)]
+  result=subprocess.run(cmd,capture_output=True,text=True)
+  if result.returncode:raise RuntimeError('Slurm submission failed: '+result.stderr)
+  job=result.stdout.strip().split(';')[0]
+  if not job.isdigit():raise RuntimeError('unexpected Slurm job ID')
+  save(folder/'job.json',{'job_id':job});print('Submitted job:',job,'Results:',folder)
+ elif a.command=='execute':
+  folder=pathlib.Path(a.value)
+  try:execute(folder)
+  except BaseException as e:
+   try:save(folder/'failure.json',{'status':'incomplete','error':type(e).__name__,'message':str(e)})
+   except OSError:print('Could not write failure record',file=sys.stderr)
+   raise
+ elif a.command=='status':
+  if not a.value.isdigit():raise ValueError('numeric job ID required')
+  subprocess.run(['squeue','-j',a.value,'-o','%.18i %.12T %.12M %.12l'],check=True)
+  subprocess.run(['sacct','-j',a.value,'--format=JobID,State,Elapsed,ExitCode'],check=True)
+ else:
+  folder=pathlib.Path(a.value)
+  print(json.dumps(load(folder/'capacity-summary.json') if (folder/'capacity-summary.json').exists() else {'status':'incomplete'},indent=2))
+  if (folder/'failure.json').exists():print(json.dumps(load(folder/'failure.json'),indent=2))
+if __name__=='__main__':main()
