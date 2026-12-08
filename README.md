@@ -107,6 +107,7 @@ Every choice of stack, hardware and scope lands here, with its reason.
 
 | Date | Decision | Why |
 |---|---|---|
+| 2026-12-07 | Qwen2.5-32B-Instruct rank-16 LoRA; PEFT and DeepSpeed CPU offload; one 94 GB H100 NVL, 333 GB host RAM | Maintainer-selected training test under HBM lockdown, using native link bandwidth. |
 | 2026-12-02 | PyTorch synthetic full-model pretraining; no inference; 10 GiB lockdown state | Maintainer-selected training-slowdown experiment with baseline-calibrated deadlines. |
 | 2026-12-01 | Qwen2.5-32B-Instruct BF16; vLLM deterministic offline; 200 synthetic prompts | Maintainer-selected inference comparison alongside DRSample challenges. |
 | 2026-11-30 | Rust + CUDA C++; one H100; timed fixed-state challenges | Maintainer-selected replacement for local CPU experiments. |
@@ -533,8 +534,9 @@ bash scripts/lockdown.sh summary RESULTS_DIRECTORY
 ```
 
 Submission returns a job ID; the laptop can then disconnect. Slurm runs one
-sequential batch job with one GPU, eight CPUs, 256 GiB host RAM and a 12-hour
-limit. Pass --partition, --nodelist or --time to override scheduling options.
+sequential full-experiment batch job with one GPU, eight CPUs, 256 GiB host
+RAM and a 12-hour limit. Smoke jobs request one GPU, two CPUs, 16 GiB host
+RAM and one hour instead. Pass --partition, --nodelist or --time to override scheduling options.
 Cluster partition limits may require a different wall time. Node selection is
 provided at submission rather than committed to the project. Source changes
 after submission cause explicit rejection; keep the project unchanged until
@@ -572,3 +574,114 @@ and near-capacity H100 execution remain unvalidated locally. Numerical sizing,
 source-change detection, streamed SHA and prefix reference behavior have CPU
 checks. GPU memory allocation, cancellation and CUDA prefix handling require
 hardware testing before results can be reported.
+
+
+### Qwen LoRA lockdown training
+
+Target: one H100 NVL with 94 GB HBM and 333 GB host RAM. The worker uses
+Qwen2.5-32B-Instruct frozen BF16 weights, rank-16 attention adapters and DeepSpeed
+ZeRO-3 CPU parameter/optimizer offload. It performs deterministic next-token
+training, not RL. Native link bandwidth is unrestricted. This tests weight
+streaming under HBM pressure; it does not reproduce the reference experiment's
+activation streaming or its reported slowdown.
+
+Prepare the environment and immutable checkpoint on the cluster:
+
+```sh
+bash scripts/lockdown.sh install
+.venv-lockdown/bin/pip install -r scripts/requirements-lockdown-qwen.txt
+.venv-lockdown/bin/pip check
+bash scripts/lockdown.sh prepare-qwen
+```
+
+Preparation downloads the Instruct model, pins its full commit in
+`configs/lockdown-qwen.json`, and writes file hashes to
+`results/qwen-checkpoint.json`. Keep the model cache outside git. Allow at
+least about 70 GB of available checkpoint storage; account quota is separate
+from filesystem free space. Workers require a complete local checkpoint.
+
+Inside a one-GPU allocation, run the tiny update check:
+
+```sh
+.venv-lockdown/bin/python scripts/check_qwen_update.py
+```
+
+This compares two tiny-model adapter updates with CPU-offloaded and GPU AdamW
+at rtol 0.05, atol 0.001. The worker independently hashes frozen weights and
+requires finite loss, nonzero adapter gradients and changed adapters. This is
+a correctness check on CUDA hardware, not a full-model performance result.
+
+Submit the short full-model smoke test from the login node:
+
+```sh
+bash scripts/lockdown.sh submit-capacity --config configs/lockdown-qwen.json --qwen-smoke --remaining-gib 8
+bash scripts/lockdown.sh status JOB_ID
+bash scripts/lockdown.sh summary RESULTS_DIRECTORY
+```
+
+Unlike synthetic `--smoke`, `--qwen-smoke` retains all 32B weights and the
+near-capacity verifier state. It shortens calibration, training and confirmation
+to one seed; summaries mark it diagnostic. A passing smoke requires a confirmed
+candidate and completed verification. A failure is retained, not used to widen
+the acceptance deadline. After the smoke succeeds, submit the full sweep:
+
+```sh
+bash scripts/lockdown.sh submit-capacity --config configs/lockdown-qwen.json
+```
+
+Qwen submissions request one GPU, eight CPUs, 300 GiB host RAM and 12 hours.
+Use `--mem`, `--time`, `--partition` and `--nodelist` for scheduler constraints.
+The resource request must fit the node's scheduler-visible memory. Preflight
+checks local checkpoint shards, host and cgroup memory and RAM-backed state
+storage. The conservative estimate uses the larger of setup copies or training
+weights/staging plus verifier state and a 32 GiB training reserve; allocation
+can still fail. No smaller model, quantization or disk-state fallback is used.
+
+The full sweep leaves 8, 4 and 2 GiB HBM. It searches microbatches 1, 2 and 4,
+with accumulation 4, 2 and 1, sequence 512, activation checkpointing and the
+existing pacing candidates. It records OOMs and timeouts and continues the
+search. Initialization and data are paired across policies. Each fastest
+passing candidate gets three-seed confirmation with bracketing bare runs of
+the same microbatch/offload settings and zero pacing. Missing or failed bare
+brackets prevent a confirmed slowdown result.
+
+Timing uses `time.monotonic_ns` around synchronized training, including
+transfers, recomputation, optimizer work, progress writes and pacing. Loading,
+warmup, adapter snapshots and frozen-weight hashing are outside that interval.
+Reports retain per-seed rates, slowdown ranges and sample counts, observed HBM,
+trainer peak allocation, process peak host RSS, checkpoint revision, library
+versions, source hashes and available device/driver/firmware metadata. Failed
+processes retain their command, exit code and log tail.
+
+For a separate diagnostic transfer trace, repeat the short run with profiling:
+
+```sh
+bash scripts/lockdown.sh submit-capacity --config configs/lockdown-qwen.json --qwen-smoke --remaining-gib 8 --profile
+```
+
+Each worker profiles one additional optimizer step before the measured interval
+and writes a Chrome trace plus its SHA-256. Inspect CUDA memcpy events for
+transfer sizes and durations. Traces stay under ignored `results/`; regenerate
+with the recorded command/configuration rather than committing them. Profiling
+runs are diagnostic and must not supply scored hardware throughput.
+
+Local validation covers runner behavior, batch accounting, failed-candidate
+selection, host-budget boundaries and memory-request overrides. The tiny CUDA
+comparison, full-model smoke and full H100 NVL sweep remain unrun here because
+the development environment has no PyTorch or CUDA. No GPU slowdown is claimed.
+
+CPU offload requires Ninja and a working C++ compiler. Qwen preflight now builds
+or loads the DeepSpeed CPUAdam extension before generating the verifier state.
+The selected Python environment's bin directory is added to PATH for extension
+builds. NCCL process groups are destroyed before their rendezvous file is removed.
+If every trainer fails before measured execution, the runner retains failures
+and skips final CPU checks; the summary explicitly says verification was not
+completed and no candidate passed.
+
+The Qwen worker disables parameter prefetch and communication overlap, sets
+parameter reuse distance to zero and the live-parameter threshold to 100 million
+elements. These favor lower GPU residency over transfer throughput; they do not
+cap the memory needed by an individual module. The worker defaults to expandable
+PyTorch allocation segments unless the allocator configuration is already set.
+This tuning remains unvalidated on hardware. Compare constrained and bare runs
+with identical settings; do not infer that the 8 GiB allowance now fits.

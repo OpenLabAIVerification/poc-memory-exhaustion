@@ -55,3 +55,11 @@ Lockdown environment: `bash scripts/lockdown.sh install`. Run: `bash scripts/loc
 Resident pacing sweep: `bash scripts/lockdown.sh pace`. Use `LOCKDOWN_PYTHON=.venv-qwen/bin/python` to reuse the existing inference environment without loading inference.
 
 Capacity batch: `bash scripts/lockdown.sh submit-capacity [--smoke]`. Status: `bash scripts/lockdown.sh status JOB_ID`. Tests: `python3 scripts/test_capacity.py`.
+
+Qwen LoRA lockdown (experimental): install `scripts/requirements-lockdown-qwen.txt` in the lockdown environment; pin the downloaded checkpoint revision in `configs/lockdown-qwen.json`; submit with `bash scripts/lockdown.sh submit-capacity --config configs/lockdown-qwen.json --mem 300G`. See README limitations before running.
+
+Qwen lockdown preparation: `bash scripts/lockdown.sh prepare-qwen`.
+Tiny CUDA update comparison: `.venv-lockdown/bin/python scripts/check_qwen_update.py`.
+Full-model smoke: `bash scripts/lockdown.sh submit-capacity --config configs/lockdown-qwen.json --qwen-smoke --remaining-gib 8`.
+Transfer trace: append `--profile` to that smoke command; diagnostic only.
+Local checks: `python3 scripts/test_qwen_lockdown.py` plus the existing lockdown and capacity tests.

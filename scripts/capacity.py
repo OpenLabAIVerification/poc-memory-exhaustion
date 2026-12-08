@@ -11,6 +11,9 @@ def sizing(free,remaining):
  if size<=0:raise ValueError('insufficient HBM')
  return size
 
+def resource_flags(smoke,walltime=None,memory=None):
+ return ['--gpus=1','--cpus-per-task='+('2' if smoke else '8'),'--mem='+(memory or ('16G' if smoke else '256G')),'--time='+(walltime or ('01:00:00' if smoke else '12:00:00'))]
+
 def execute(folder):
  from lockdown import run,TrainingCapacityError
  manifest=load(folder/'submission.json')
@@ -31,6 +34,8 @@ def execute(folder):
     limit=(cg/'memory.max').read_text().strip();used=int((cg/'memory.current').read_text())
     if limit!='max' and int(limit)-used<2*maximum+8*1024**3:raise RuntimeError('Slurm cgroup host-memory limit too small')
  config=manifest['config'];reports=[]
+ from qwen_lockdown import preflight
+ save(folder/'preflight.json',preflight(config,maximum))
  def terminate(signum,frame):raise KeyboardInterrupt('batch termination requested')
  signal.signal(signal.SIGTERM,terminate)
  with tempfile.TemporaryDirectory(prefix='lockdown-capacity-',dir='/dev/shm') as tmp:
@@ -40,7 +45,7 @@ def execute(folder):
    c=dict(config,state_bytes=size,state_file=str(state),capacity_mode=True,worker_reserve_bytes=0)
    cfg=folder/f'leave-{remaining}g.json';save(cfg,c)
    try:
-    result=run(str(cfg),paced=True);summary=load(result/'summary.json');reports.append({'remaining_target_gib':remaining,'state_bytes':size,'state_fraction_total':size/total,'smoke':manifest.get('smoke',False),'status':summary['pacing_result'],'deadline_ns':summary['deadline_ns'],'result_directory':str(result.relative_to(ROOT)),'runs':summary['runs']})
+    result=run(str(cfg),paced=True);summary=load(result/'summary.json');reports.append({'remaining_target_gib':remaining,'state_bytes':size,'state_fraction_total':size/total,'smoke':manifest.get('smoke',False),'qwen_smoke':manifest.get('qwen_smoke',False),'diagnostic':manifest.get('qwen_smoke',False),'status':summary['pacing_result'],'deadline_ns':summary['deadline_ns'],'result_directory':str(result.relative_to(ROOT)),'runs':summary['runs']})
    except TrainingCapacityError:
     reports.append({'remaining_target_gib':remaining,'state_bytes':size,'status':'training capacity-infeasible','claim':'Only this fixed training configuration failed allocation'})
    except Exception as e:
@@ -50,12 +55,21 @@ def execute(folder):
  print('Results:',folder,flush=True)
 
 def main():
- os.chdir(ROOT);p=argparse.ArgumentParser();p.add_argument('command',choices=['submit','execute','status','summary']);p.add_argument('value',nargs='?');p.add_argument('--smoke',action='store_true');p.add_argument('--partition');p.add_argument('--nodelist');p.add_argument('--time',default='12:00:00');p.add_argument('--config',default='configs/lockdown.json');p.add_argument('--remaining-gib',type=int,nargs='+',default=[8,4,2]);a=p.parse_args()
+ os.chdir(ROOT);p=argparse.ArgumentParser();p.add_argument('command',choices=['submit','execute','status','summary']);p.add_argument('value',nargs='?');p.add_argument('--smoke',action='store_true');p.add_argument('--mem');p.add_argument('--qwen-smoke',action='store_true');p.add_argument('--profile',action='store_true');p.add_argument('--partition');p.add_argument('--nodelist');p.add_argument('--time');p.add_argument('--config',default='configs/lockdown.json');p.add_argument('--remaining-gib',type=int,nargs='+',default=[8,4,2]);a=p.parse_args()
  if a.command=='submit':
+  if a.profile and not a.qwen_smoke:raise ValueError('--profile requires --qwen-smoke; profiling is diagnostic only')
+  if a.smoke and a.qwen_smoke:raise ValueError('choose either synthetic or Qwen smoke')
   folder=ROOT/'results'/('capacity-'+uuid.uuid4().hex[:12]);folder.mkdir(parents=True)
   config=load(ROOT/('configs/lockdown-pace-smoke.json' if a.smoke else a.config))
-  save(folder/'submission.json',{'sources':sources(),'config':config,'remaining_gib':a.remaining_gib,'smoke':a.smoke})
-  cmd=['sbatch','--parsable','--gpus=1','--cpus-per-task=8','--mem=256G','--time='+a.time,'--chdir='+str(ROOT),'--output='+str(folder/'job.log')]
+  if a.qwen_smoke:
+   if config['training'].get('workload')!='qwen_lora':raise ValueError('--qwen-smoke requires the Qwen config')
+   config.update(calibration_sessions=1,calibration_rounds=20,calibration_warmups=2,idle_holdout_rounds=10,seeds=[0],search_steps=1)
+   config['training'].update(warmup_steps=1,steps=2,search_microbatches=[1])
+   config['pacing']['pause_ms']=[0]
+   config['diagnostic']=True
+   config['training']['profile_steps']=1 if a.profile else 0
+  save(folder/'submission.json',{'sources':sources(),'config':config,'remaining_gib':a.remaining_gib,'smoke':a.smoke,'qwen_smoke':a.qwen_smoke,'profile':a.profile})
+  cmd=['sbatch','--parsable']+resource_flags(a.smoke,a.time,a.mem or ('300G' if config['training'].get('workload')=='qwen_lora' else None))+['--chdir='+str(ROOT),'--output='+str(folder/'job.log')]
   if a.partition:cmd+=['--partition='+a.partition]
   if a.nodelist:cmd+=['--nodelist='+a.nodelist]
   cmd+=['scripts/lockdown_batch.sh',str(ROOT),str(folder)]

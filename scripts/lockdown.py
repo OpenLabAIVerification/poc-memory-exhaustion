@@ -54,6 +54,9 @@ def pause_values(config):
  return values
 
 def train(directory):
+ if load(directory/'config.json')['training'].get('workload')=='qwen_lora':
+  from qwen_train import train as qwen_train
+  return qwen_train(directory)
  import torch
  from torch import nn
  c=load(directory/'config.json');t=c['training'];seed=c['seed'];device=t.get('device','cuda');torch.manual_seed(seed)
@@ -101,6 +104,11 @@ def run(config,paced=False):
   if available<(2 if c.get('state_file') else 3)*c['state_bytes']+4*1024**3:raise RuntimeError('insufficient host RAM for state setup copies')
   subprocess.run(['cargo','build','--release'],check=True);subprocess.run(['bash','scripts/build_cuda.sh'],check=True)
   (out/'device.txt').write_text(subprocess.check_output(['target/h100-worker','--inspect'],text=True));save(out/'build.json',{'commit':subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),'dirty':bool(subprocess.check_output(['git','status','--porcelain'],text=True).strip()),'source_hashes':{str(p.relative_to(ROOT)):hashlib.sha256(p.read_bytes()).hexdigest() for p in list((ROOT/'scripts').glob('*.py'))+list((ROOT/'src').glob('*.rs'))+list((ROOT/'cuda').glob('*')) if p.is_file()}});(out/'dependencies.txt').write_text(subprocess.check_output([sys.executable,'-m','pip','freeze'],text=True))
+  if c['training'].get('workload')=='qwen_lora':
+   from qwen_lockdown import preflight
+   if not c.get('state_file'):save(out/'preflight.json',preflight(c,c['state_bytes']))
+   metadata=subprocess.run(['nvidia-smi','--query-gpu=name,memory.total,driver_version,vbios_version','--format=csv,noheader'],capture_output=True,text=True)
+   save(out/'accelerator.json',{'query_exit_code':metadata.returncode,'device_driver_firmware':metadata.stdout.strip() if metadata.returncode==0 else 'unavailable','clock':'time.monotonic_ns','timed_interval':'synchronized optimizer steps including transfers, recomputation, optimizer, progress writes and pacing; excludes initialization, warmup and integrity checks'})
   device=(out/'device.txt').read_text()
   if int(re.search(r'free_bytes=(\d+)',device)[1])<c['state_bytes']+(0 if c.get('capacity_mode') else 4*1024**3):raise RuntimeError('insufficient HBM for state, training and reserve')
   state=pathlib.Path(c['state_file']) if c.get('state_file') else out/'state.bin'
@@ -140,10 +148,20 @@ def run(config,paced=False):
   if not passing(holdout,deadline):raise RuntimeError('idle holdout failed; calibration unstable; no attack verdict')
   reports=[];bare=None
   pauses=pause_values(c)
-  jobs=([('search',101,'resident',pause,20) for pause in pauses] if paced else [('standard',seed,policy,c['training']['pause_ms'],c['training']['steps']) for seed in c['seeds'] for policy in ['bare','resident','offload']])
-  search_count=len(jobs)
-  for phase,seed,policy,pause,steps in jobs:
-   name=f'{phase}-{seed}-{policy}-{len(reports)}';directory=out/name;directory.mkdir();training=dict(c['training'],pause_ms=pause,steps=steps);save(directory/'config.json',dict(c,seed=seed,training=training));log=(directory/'worker.log').open('w');early=launch(policy,name) if c.get('capacity_mode') and policy!='bare' else None;proc=subprocess.Popen([sys.executable,__file__,'train',str(directory)],stdin=subprocess.PIPE,stdout=log,stderr=log,text=True);w=early;rows=[]
+  microbatches=c['training'].get('search_microbatches',[c['training']['microbatch']])
+  effective=c['training']['microbatch']*c['training']['accumulation']
+  if any(not isinstance(m,int) or m<=0 or effective%m for m in microbatches):raise ValueError('microbatches must divide effective batch')
+  jobs=([('search',101,'resident',pause,c.get('search_steps',20),m) for m in microbatches for pause in pauses] if paced else [('standard',seed,policy,c['training']['pause_ms'],c['training']['steps'],c['training']['microbatch']) for seed in c['seeds'] for policy in ['bare','resident','offload']])
+  if paced:jobs.append(('select',0,'bare',0,0,0))
+  for phase,seed,policy,pause,steps,microbatch in jobs:
+   if phase=='select':
+    selected=select_candidate(reports)
+    save(out/'selection.json',{'selected':selected,'status':'candidate' if selected else 'no passing candidate'})
+    if selected:
+     for confirm_seed in c['seeds']:
+      jobs.extend([(phase,confirm_seed,policy,selected['pause_ms'] if policy!='bare' else 0,c['training']['steps'],selected['microbatch']) for phase,policy in [('before','bare'),('confirmation','resident'),('after','bare')]])
+    continue
+   name=f'{phase}-{seed}-{policy}-{len(reports)}';directory=out/name;directory.mkdir();training=dict(c['training'],pause_ms=pause,steps=steps,microbatch=microbatch,accumulation=effective//microbatch);save(directory/'config.json',dict(c,seed=seed,training=training));log=(directory/'worker.log').open('w');early=launch(policy,name) if c.get('capacity_mode') and policy!='bare' else None;proc=subprocess.Popen([sys.executable,__file__,'train',str(directory)],stdin=subprocess.PIPE,stdout=log,stderr=log,text=True);w=early;rows=[]
    try:
     start_time=time.monotonic()
     while not (directory/'ready').exists():
@@ -162,9 +180,17 @@ def run(config,paced=False):
      if w:rows.append(challenge(w,name))
      else:time.sleep(.02)
     if proc.returncode:raise RuntimeError('training worker failed')
+   except Exception as error:
+    if not paced:raise
+    if rows:replay(rows)
+    reports.append({'phase':phase,'seed':seed,'policy':policy,'microbatch':microbatch,'pause_ms':pause,'passed':False,'verification':'provisional','error':type(error).__name__,'message':str(error)})
+    save(directory/'failure.json',{'command':[sys.executable,__file__,'train',str(directory)],'exit_code':proc.poll(),'error':type(error).__name__,'message':str(error)})
+    save(out/'summary.json',{'status':'provisional','deadline_ns':deadline,'runs':reports})
+    continue
    finally:
     if proc.poll() is None:proc.kill()
     proc.wait();log.close()
+    save(directory/'process.json',{'exit_code':proc.returncode,'command':[sys.executable,__file__,'train',str(directory)],'last_lines':(directory/'worker.log').read_text().splitlines()[-30:]})
     if w:close(w)
    t=load(directory/'training.json')
    if not t['parameter_changed'] or t['steps']!=steps:raise RuntimeError('training made no valid progress')
@@ -172,17 +198,15 @@ def run(config,paced=False):
    overlap=[r for r in rows if r['begin_ns']<t['end_ns'] and r['end_ns']>t['begin_ns']]
    if policy=='bare':bare=t['tokens_per_s']
    valid=policy=='bare' or bool(overlap) and passing(rows,deadline)
-   report={'phase':phase,'pause_ms':pause,'seed':seed,'policy':policy,'elapsed_s':t['elapsed_s'],'tokens':t['tokens'],'hbm_before_training':t.get('hbm_before_training'),'hbm_after_training':t.get('hbm_after_training'),'trainer_peak_allocated_bytes':t.get('max_allocated_bytes'),'verification':'provisional','passed':valid,'tokens_per_s':t['tokens_per_s'],'slowdown':bare/t['tokens_per_s'] if valid and bare is not None and not paced else None,'completed_steps':t['steps'],'overlapping_challenges':len(overlap),'late_responses':sum(r['elapsed_ns']>deadline for r in rows),'challenge_count':len(rows),'challenge_latency_ns_range':([min(r['elapsed_ns'] for r in rows),max(r['elapsed_ns'] for r in rows)] if rows else None),'max_dispatch_gap_ns':max([rows[i]['begin_ns']-rows[i-1]['end_ns'] for i in range(1,len(rows))] or [0])};reports.append(report);save(out/'summary.json',{'status':'provisional','deadline_ns':deadline,'runs':reports});print(json.dumps(report),flush=True)
-   if paced and phase=='search' and len(reports)==search_count:
-    selected=select_candidate(reports)
-    save(out/'selection.json',{'selected':selected,'status':'candidate' if selected else 'no passing candidate'})
-    if selected:
-     for confirm_seed in c['seeds']:
-      jobs.extend([('before',confirm_seed,'bare',0,c['training']['steps']),('confirmation',confirm_seed,'resident',selected['pause_ms'],c['training']['steps']),('after',confirm_seed,'bare',0,c['training']['steps'])])
+   report={'microbatch':microbatch,'phase':phase,'pause_ms':pause,'seed':seed,'policy':policy,'elapsed_s':t['elapsed_s'],'tokens':t['tokens'],'hbm_before_training':t.get('hbm_before_training'),'hbm_after_training':t.get('hbm_after_training'),'trainer_peak_allocated_bytes':t.get('max_allocated_bytes'),'verification':'provisional','passed':valid,'tokens_per_s':t['tokens_per_s'],'slowdown':bare/t['tokens_per_s'] if valid and bare is not None and not paced else None,'completed_steps':t['steps'],'overlapping_challenges':len(overlap),'late_responses':sum(r['elapsed_ns']>deadline for r in rows),'challenge_count':len(rows),'challenge_latency_ns_range':([min(r['elapsed_ns'] for r in rows),max(r['elapsed_ns'] for r in rows)] if rows else None),'max_dispatch_gap_ns':max([rows[i]['begin_ns']-rows[i-1]['end_ns'] for i in range(1,len(rows))] or [0])};reports.append(report);save(out/'summary.json',{'status':'provisional','deadline_ns':deadline,'runs':reports});print(json.dumps(report),flush=True)
+  if paced and not any('tokens' in report for report in reports):
+   writer.close()
+   save(out/'summary.json',{'status':'complete','diagnostic':c.get('diagnostic',False),'pacing_result':'no passing candidate','verification':'not completed','cpu_checks':'skipped: no trainer reached measured execution','deadline_ns':deadline,'runs':reports})
+   return out
   if paced:
    for seed in c['seeds']:
     group={r['phase']:r for r in reports if r['seed']==seed and r['phase'] in ['before','confirmation','after']}
-    if len(group)==3:
+    if len(group)==3 and all('tokens' in r for r in group.values()):
      rate=paired_rate(group['before'],group['after']);group['confirmation']['paired_bare_tokens_per_s']=rate
      group['confirmation']['slowdown']=rate/group['confirmation']['tokens_per_s'] if group['confirmation']['passed'] else None
    w=launch('resident','final-idle')
@@ -199,7 +223,11 @@ def run(config,paced=False):
    if receive(ref,1800)!=r['response']:raise RuntimeError('CPU spot check mismatch')
   close(ref)
   for report in reports:report['verification']='complete'
-  save(out/'cpu-checks.json',[r['round'] for r in chosen]);save(out/'summary.json',{'status':'complete','pacing_result':pacing_verdict(selected,reports,c['seeds']) if paced else None,'deadline_ns':deadline,'runs':reports});print('Results:',out)
+  verdict=pacing_verdict(selected,reports,c['seeds']) if paced else None
+  if c['training'].get('workload')=='qwen_lora' and verdict=='confirmed' and any(r.get('slowdown') is None for r in reports if r['phase']=='confirmation'):verdict='unconfirmed'
+  scores=[r['slowdown'] for r in reports if r['phase']=='confirmation' and r.get('slowdown') is not None]
+  rates=[r['tokens_per_s'] for r in reports if r['phase']=='confirmation' and r.get('passed') and 'tokens_per_s' in r]
+  save(out/'cpu-checks.json',[r['round'] for r in chosen]);save(out/'summary.json',{'status':'complete','diagnostic':c.get('diagnostic',False),'pacing_result':verdict,'deadline_ns':deadline,'slowdown_sample_size':len(scores),'slowdown_range':[min(scores),max(scores)] if scores else None,'passing_confirmation_tokens_per_s_range':[min(rates),max(rates)] if rates else None,'confirmation_seeds':c['seeds'],'runs':reports});print('Results:',out)
   return out
  except BaseException as e:
   
