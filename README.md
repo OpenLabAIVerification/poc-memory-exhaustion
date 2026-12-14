@@ -685,3 +685,42 @@ cap the memory needed by an individual module. The worker defaults to expandable
 PyTorch allocation segments unless the allocator configuration is already set.
 This tuning remains unvalidated on hardware. Compare constrained and bare runs
 with identical settings; do not infer that the 8 GiB allowance now fits.
+
+
+### Prover-only HBM occupancy search
+
+Inside an exclusive H100 allocation, run:
+
+```sh
+bash scripts/lockdown.sh prover-capacity --smoke
+bash scripts/lockdown.sh prover-capacity
+```
+
+The first command caps state at 16 MiB and shortens rounds; it is diagnostic.
+The second searches the measured allocation ceiling downward on a 16 MiB grid,
+with no discretionary spare-HBM reserve and no trainer. Use 300 GiB host RAM
+and sufficient `/dev/shm` for approximately one GPU-sized state. Host and cgroup
+checks reject insufficient memory. Generation happens once; prefixes are reused.
+Progress prints during generation, writing, hashing and validation. Allocation
+probes exercise buffers and a kernel but are not challenge results.
+
+Three resident sessions of ten warmups and 200 measured rounds set one deadline
+at 1.25 times the largest session p99. An independent 100-response holdout must
+pass without widening it. Candidates descend from the allocation ceiling; each
+needs three fresh-process confirmations of 100 measured rounds after ten warmups.
+Responses undergo GPU replay and three independent CPU spot checks before final
+selection. CPU checks scan the entire state and can take substantial time.
+The selected state also receives a host-offload attack under the frozen deadline.
+
+Results under ignored `results/prover-capacity-*` retain probes, worker stderr
+memory counters, commitments, source hashes and timing samples. Report the largest
+confirmed passing candidate on the tested grid, not an absolute capacity maximum
+or attested occupancy. No training result follows from prover-only success.
+The small-state hardware smoke has passed. A prior near-capacity run completed
+resident confirmations and three CPU spot checks, but timed out before the
+host-offload test completed. That is a partial result, not a complete attack
+evaluation. Allocation failures and other diagnostics remain in the results
+directory.
+
+
+For container runs without Git, set `PROVER_SOURCE_COMMIT` to the host repository's full 40-character revision. Source-file hashes are recorded separately; this revision does not imply a clean working tree.

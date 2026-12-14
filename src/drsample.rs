@@ -46,7 +46,8 @@ pub fn state(seed: &Hash, n: usize) -> Result<Vec<Hash>, String> {
     labels.try_reserve_exact(n).map_err(|e| e.to_string())?;
     for i in 0..n {
         let values: Vec<_> = parents(seed, i).iter().map(|p| labels[*p]).collect();
-        labels.push(label(seed, i, &values))
+        labels.push(label(seed, i, &values));
+        if (i+1) % (16*1024*1024)==0 { eprintln!("generation_bytes={} target_bytes={}",(i+1)*32,n*32); }
     }
     Ok(labels)
 }

@@ -52,7 +52,7 @@ fn run(a: &[String]) -> Result<(), String> {
             let mut f=std::io::BufWriter::with_capacity(1024*1024,fs::OpenOptions::new().write(true).create_new(true).open(&a[4]).map_err(|e|e.to_string())?);
             use std::io::Write;
             let mut h=crate::stream_hash::Sha::new();
-            for label in &labels {f.write_all(label).map_err(|e|e.to_string())?;h.update(label);}
+            for (i,label) in labels.iter().enumerate() {f.write_all(label).map_err(|e|e.to_string())?;h.update(label);if (i+1)%(16*1024*1024)==0 {eprintln!("written_hashed_bytes={} target_bytes={}",(i+1)*32,labels.len()*32);}}
             f.flush().map_err(|e|e.to_string())?;
             println!("state_bytes={} commitment={}",labels.len()*32,hex(&h.finish()));
             Ok(())

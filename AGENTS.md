@@ -63,3 +63,5 @@ Tiny CUDA update comparison: `.venv-lockdown/bin/python scripts/check_qwen_updat
 Full-model smoke: `bash scripts/lockdown.sh submit-capacity --config configs/lockdown-qwen.json --qwen-smoke --remaining-gib 8`.
 Transfer trace: append `--profile` to that smoke command; diagnostic only.
 Local checks: `python3 scripts/test_qwen_lockdown.py` plus the existing lockdown and capacity tests.
+
+Prover-only occupancy: `bash scripts/lockdown.sh prover-capacity --smoke`, then `bash scripts/lockdown.sh prover-capacity` inside an exclusive GPU allocation. Tests: `python3 scripts/test_prover_capacity.py`. No training is started.
