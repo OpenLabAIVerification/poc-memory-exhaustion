@@ -134,16 +134,21 @@ def execute(folder):
             try:
                 result = run(str(cfg), paced=True)
                 summary = load(result / "summary.json")
+                offloads = config.get("offload_bytes")
+                if offloads is None and config.get("offloaded_bytes"):
+                    offloads = [config["offloaded_bytes"]]
                 reports.append(
                     {
                         "remaining_target_gib": remaining,
                         "state_bytes": size,
                         "state_fraction_total": size / total,
                         "fixed_state": fixed,
-                        "offload_bytes": summary.get("offload_bytes"),
+                        "offload_candidates": offloads,
+                        "selected_offload_bytes": summary.get("offload_bytes"),
                         "smoke": manifest.get("smoke", False),
                         "qwen_smoke": manifest.get("qwen_smoke", False),
-                        "diagnostic": manifest.get("qwen_smoke", False),
+                        "diagnostic": manifest.get("qwen_smoke", False)
+                        or bool(config.get("diagnostic")),
                         "status": summary["pacing_result"],
                         "deadline_ns": summary["deadline_ns"],
                         "slowdown_range": summary.get("slowdown_range"),
