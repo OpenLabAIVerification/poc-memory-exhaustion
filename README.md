@@ -8,7 +8,7 @@
 [![Stack: Rust + CUDA](https://img.shields.io/badge/stack-Rust%20%2B%20CUDA-blue)](#decisions)
 [![Results: H100 timings](https://img.shields.io/badge/results-H100%20timings-blue)](#how-results-are-reported)
 [![Licence: not chosen](https://img.shields.io/badge/licence-not%20chosen-lightgrey)](#repository)
-[![AI Verification Observatory](https://img.shields.io/badge/org-AI%20Verification%20Observatory-0a3d62)](https://github.com/ai-verification-observatory)
+[![AI Verification Observatory](https://img.shields.io/badge/org-AI%20Verification%20Observatory-0a3d62)](https://github.com/OpenLabAIVerification)
 
 </div>
 
@@ -99,7 +99,7 @@ The longer-term aim is to layer all three. So the challenge interface here stays
 | Cankaya, [Forcing memory use in AI inference to prevent sandbagging in memory accounting](https://lucidcomputing.substack.com/p/forcing-memory-use-in-ai-inference) (November 2026) | Lab notes. An output-preserving rotation of the residual-side weights, in a direction the prover does not choose, so hidden compressibility in the weights cannot shrink the memory inference needs; timed memory challenges are planned. Tested on Qwen models only. |
 | Kubů, [Proof of useful work for verifying AI treaties](https://ondrejkubu.github.io/writing/pouw-verification.html) (October 2026) | A literature review. Compares published memory probes and lists memory-bound work as an open problem. |
 
-Missing something? [Open an issue](https://github.com/ai-verification-observatory/poc-memory-exhaustion/issues).
+Missing something? [Open an issue](https://github.com/OpenLabAIVerification/poc-memory-exhaustion/issues).
 
 ## Decisions
 
@@ -113,13 +113,13 @@ Every choice of stack, hardware and scope lands here, with its reason.
 
 ## Repository
 
-Maintained by [@percept-denigrate](https://github.com/percept-denigrate). The repository lives in the [AI Verification Observatory](https://github.com/ai-verification-observatory), a neutral GitHub organisation for AI verification work shared across teams.
+Maintained by [@percept-denigrate](https://github.com/percept-denigrate). The repository lives in the [AI Verification Observatory](https://github.com/OpenLabAIVerification), a neutral GitHub organisation for AI verification work shared across teams.
 
 No licence is chosen yet. The organisation's default is Apache-2.0 for code and CC BY 4.0 for text. Coding agents read [AGENTS.md](AGENTS.md) first.
 
 ## Contributing
 
-The most useful contributions right now are an attack on the mechanism, a reference we missed, or hardware we can run it on. [Open an issue](https://github.com/ai-verification-observatory/poc-memory-exhaustion/issues) with any of them.
+The most useful contributions right now are an attack on the mechanism, a reference we missed, or hardware we can run it on. [Open an issue](https://github.com/OpenLabAIVerification/poc-memory-exhaustion/issues) with any of them.
 
 ## Legacy CPU baseline
 
