@@ -129,6 +129,35 @@ class ScoringTests(unittest.TestCase):
     def test_token_count(self):
         self.assertEqual(tokens(dict(microbatch=4, accumulation=4, sequence=512)), 8176)
 
+    def test_offload_values(self):
+        self.assertEqual(lockdown.offload_values({}), [None])
+        self.assertEqual(lockdown.offload_values({"offloaded_bytes": 32}), [32])
+        self.assertEqual(
+            lockdown.offload_values({"offload_bytes": [1024, 2048]}), [1024, 2048]
+        )
+        for value in [[], [0], [-32], [33], ["32"], [True], 1024]:
+            with self.assertRaises(ValueError):
+                lockdown.offload_values({"offload_bytes": value})
+
+    def test_worker_args(self):
+        self.assertEqual(
+            lockdown.worker_args("s.bin", "ab" * 32, "resident", 64, 0),
+            ["target/h100-worker", "s.bin", "ab" * 32, "resident", "64", "0"],
+        )
+        self.assertEqual(
+            lockdown.worker_args("s.bin", "ab" * 32, "resident", 64, 0, 32),
+            ["target/h100-worker", "s.bin", "ab" * 32, "partial", "64", "0", "32"],
+        )
+        with self.assertRaises(ValueError):
+            lockdown.worker_args("s.bin", "ab" * 32, "cpu", 64, 0)
+
+    def test_candidate_retains_offload(self):
+        rows = [
+            dict(phase="search", passed=True, tokens_per_s=10, offload_bytes=32),
+            dict(phase="search", passed=True, tokens_per_s=20, offload_bytes=64),
+        ]
+        self.assertEqual(lockdown.select_candidate(rows)["offload_bytes"], 64)
+
 
 if __name__ == "__main__":
     unittest.main()

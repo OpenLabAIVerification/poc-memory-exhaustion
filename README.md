@@ -724,3 +724,35 @@ directory.
 
 
 For container runs without Git, set `PROVER_SOURCE_COMMIT` to the host repository's full 40-character revision. Source-file hashes are recorded separately; this revision does not imply a clean working tree.
+
+### Reported near-capacity prover result
+
+Node: 333 GB host RAM; one allocated NVIDIA H100 NVL with 94 GB HBM.
+After resident prover allocation, CUDA reported **8,978,432 bytes
+(8.5625 MiB) of HBM remaining** in all 16 recorded resident sessions.
+
+### Next experiment: training under the same constraints
+
+Keep the full 92.5625 GiB challenged state and the 1.411128944 s response
+deadline fixed. Train Qwen2.5-32B-Instruct rank-16 LoRA with sequence length
+512, effective batch four, CPU weight/optimizer offload and activation
+checkpointing. Pin the checkpoint revision before running.
+
+Implement a partial-residency prover: retain most labels in HBM and stream
+1, 2, 4 or 8 GiB from host RAM for each response. Every response must cover
+the original full state. Optimize the proof kernel's XOR reduction, then
+search training microbatches and pacing under the unchanged deadline. The
+partial-residency prover and offload sweep are implemented; no hardware
+slowdown has been measured yet. Shrinking the challenged state would test
+different constraints.
+
+Select the fastest passing setting, then confirm across three training seeds.
+Bracket each confirmation with bare runs on the same GPU using identical
+training settings, initialization and data, without the prover. Measure
+synchronized training with `time.monotonic_ns`, including transfers,
+recomputation, optimizer work and pauses; exclude loading and warmup.
+Compute slowdown as paired bare tokens/s divided by constrained tokens/s.
+Report the per-seed slowdown range and sample count only after every measured
+proof is correct and timely and training completes finite-loss, nonzero-gradient
+adapter updates. If no setting passes, report "no passing configuration found"
+without a slowdown figure.

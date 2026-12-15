@@ -43,6 +43,48 @@ def tokens(c):
     return c["microbatch"] * c["accumulation"] * (c["sequence"] - 1)
 
 
+def offload_values(config):
+    """Host-resident bytes streamed per response. None means full residency."""
+    if "offload_bytes" in config:
+        values = config["offload_bytes"]
+        if not isinstance(values, list) or not values:
+            raise ValueError("offload_bytes must be a nonempty list")
+    elif config.get("offloaded_bytes"):
+        values = [config["offloaded_bytes"]]
+    else:
+        values = [None]
+    for value in values:
+        if value is None:
+            continue
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, int)
+            or value <= 0
+            or value % 32
+        ):
+            raise ValueError("offload bytes must be positive multiples of 32")
+    return values
+
+
+def worker_args(state, commit, policy, size, reserve, offload=None):
+    """Build the prover command; offload selects partial residency."""
+    if offload is not None:
+        policy = "partial"
+    if policy not in ("resident", "offload", "partial"):
+        raise ValueError("unsupported worker policy")
+    args = [
+        "target/h100-worker",
+        str(state),
+        commit,
+        policy,
+        str(size),
+        str(reserve),
+    ]
+    if offload is not None:
+        args.append(str(offload))
+    return args
+
+
 class RoundWriter:
     def __init__(self, path):
         self.queue = queue.Queue(maxsize=1024)
@@ -259,6 +301,9 @@ def run(config, paced=False):
     c = load(config)
     if paced:
         pause_values(c)
+    offloads = offload_values(c)
+    if any(o is not None and o >= c["state_bytes"] for o in offloads):
+        raise ValueError("offloaded bytes must be smaller than the state")
     if not c["seeds"] or len(set(c["seeds"])) != len(c["seeds"]):
         raise ValueError("confirmation seeds must be nonempty and unique")
     if c["training"]["steps"] <= 0:
@@ -385,16 +430,16 @@ def run(config, paced=False):
             },
         )
 
-        def launch(policy, name):
+        def launch(policy, name, offload=None):
             w = start(
-                [
-                    "target/h100-worker",
-                    str(state),
+                worker_args(
+                    state,
                     commit,
                     policy,
-                    str(c["state_bytes"]),
-                    str(c.get("worker_reserve_bytes", 2 * 1024**3)),
-                ],
+                    c["state_bytes"],
+                    c.get("worker_reserve_bytes", 2 * 1024**3),
+                    offload,
+                ),
                 out / (name + ".stderr"),
             )
             active.append(w)
@@ -442,7 +487,7 @@ def run(config, paced=False):
                 raise RuntimeError("GPU reference mismatch")
 
         calibrations = []
-        for s in range(c["calibration_sessions"]):
+        for s in range(0 if "fixed_deadline_ns" in c else c["calibration_sessions"]):
             name = f"calibration-{s}"
             w = launch("resident", name)
             rows = [
@@ -452,13 +497,17 @@ def run(config, paced=False):
             close(w)
             replay(rows)
             calibrations.append(p99([r["elapsed_ns"] for r in rows if not r["warmup"]]))
-        deadline = math.ceil(c["deadline_multiplier"] * max(calibrations))
+        deadline = c["fixed_deadline_ns"] if "fixed_deadline_ns" in c else math.ceil(c["deadline_multiplier"] * max(calibrations))
         save(
             out / "deadline.json",
             {
                 "deadline_ns": deadline,
+                "fixed": "fixed_deadline_ns" in c,
                 "session_p99_ns": calibrations,
-                "multiplier": c["deadline_multiplier"],
+                "multiplier": None
+                if "fixed_deadline_ns" in c
+                else c["deadline_multiplier"],
+                "source": c.get("deadline_source"),
             },
         )
         w = launch("resident", "idle-holdout")
@@ -484,7 +533,8 @@ def run(config, paced=False):
             raise ValueError("microbatches must divide effective batch")
         jobs = (
             [
-                ("search", 101, "resident", pause, c.get("search_steps", 20), m)
+                ("search", 101, "resident", pause, c.get("search_steps", 20), m, offload)
+                for offload in offloads
                 for m in microbatches
                 for pause in pauses
             ]
@@ -497,14 +547,15 @@ def run(config, paced=False):
                     c["training"]["pause_ms"],
                     c["training"]["steps"],
                     c["training"]["microbatch"],
+                    None,
                 )
                 for seed in c["seeds"]
                 for policy in ["bare", "resident", "offload"]
             ]
         )
         if paced:
-            jobs.append(("select", 0, "bare", 0, 0, 0))
-        for phase, seed, policy, pause, steps, microbatch in jobs:
+            jobs.append(("select", 0, "bare", 0, 0, 0, None))
+        for phase, seed, policy, pause, steps, microbatch, offload in jobs:
             if phase == "select":
                 selected = select_candidate(reports)
                 save(
@@ -525,6 +576,9 @@ def run(config, paced=False):
                                     selected["pause_ms"] if policy != "bare" else 0,
                                     c["training"]["steps"],
                                     selected["microbatch"],
+                                    selected.get("offload_bytes")
+                                    if policy != "bare"
+                                    else None,
                                 )
                                 for phase, policy in [
                                     ("before", "bare"),
@@ -547,7 +601,7 @@ def run(config, paced=False):
             save(directory / "config.json", dict(c, seed=seed, training=training))
             log = (directory / "worker.log").open("w")
             early = (
-                launch(policy, name)
+                launch(policy, name, offload)
                 if c.get("capacity_mode") and policy != "bare"
                 else None
             )
@@ -578,7 +632,7 @@ def run(config, paced=False):
                     time.sleep(0.1)
                 if policy != "bare":
                     if w is None:
-                        w = launch(policy, name)
+                        w = launch(policy, name, offload)
                     challenge(w, name, True)
                 proc.stdin.write("GO\n")
                 proc.stdin.flush()
@@ -604,6 +658,10 @@ def run(config, paced=False):
                         "policy": policy,
                         "microbatch": microbatch,
                         "pause_ms": pause,
+                        "offload_bytes": offload,
+                        "retained_bytes": c["state_bytes"] - offload
+                        if offload is not None
+                        else None,
                         "passed": False,
                         "verification": "provisional",
                         "error": type(error).__name__,
@@ -660,6 +718,10 @@ def run(config, paced=False):
                 "pause_ms": pause,
                 "seed": seed,
                 "policy": policy,
+                "offload_bytes": offload,
+                "retained_bytes": c["state_bytes"] - offload
+                if offload is not None
+                else None,
                 "elapsed_s": t["elapsed_s"],
                 "tokens": t["tokens"],
                 "hbm_before_training": t.get("hbm_before_training"),
@@ -792,6 +854,10 @@ def run(config, paced=False):
                 "diagnostic": c.get("diagnostic", False),
                 "pacing_result": verdict,
                 "deadline_ns": deadline,
+                "selected": selected,
+                "offload_bytes": selected.get("offload_bytes")
+                if selected
+                else None,
                 "slowdown_sample_size": len(scores),
                 "slowdown_range": [min(scores), max(scores)] if scores else None,
                 "passing_confirmation_tokens_per_s_range": [min(rates), max(rates)]

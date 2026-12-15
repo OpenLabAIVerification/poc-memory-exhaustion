@@ -28,6 +28,18 @@ class CapacityTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             capacity.sizing(g, 2 * g)
 
+    def test_fixed_state_points(self):
+        self.assertEqual(
+            capacity.experiment_points(
+                {"fixed_state": True, "remaining_gib": [8, 4, 2]}, [100, 50, 25]
+            ),
+            [("fixed", 100)],
+        )
+        self.assertEqual(
+            capacity.experiment_points({"remaining_gib": [8, 4]}, [100, 50]),
+            [(8, 100), (4, 50)],
+        )
+
     def test_source_guard(self):
         with tempfile.TemporaryDirectory() as d:
             root = pathlib.Path(d)

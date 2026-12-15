@@ -36,6 +36,13 @@ def sizing(free, remaining):
     return size
 
 
+def experiment_points(manifest, sizes):
+    """Fixed-state runs use one frozen size; others sweep remaining HBM."""
+    if manifest.get("fixed_state"):
+        return [("fixed", max(sizes))]
+    return list(zip(manifest["remaining_gib"], sizes))
+
+
 def resource_flags(smoke, walltime=None, memory=None):
     return [
         "--gpus=1",
@@ -59,9 +66,15 @@ def execute(folder):
     (folder / "device.txt").write_text(info)
     free = int(re.search(r"free_bytes=(\d+)", info)[1])
     total = int(re.search(r"total_bytes=(\d+)", info)[1])
-    sizes = [sizing(free, g * 1024**3) for g in manifest["remaining_gib"]]
+    fixed = manifest.get("fixed_state", False)
+    if fixed:
+        sizes = [manifest["config"]["state_bytes"]]
+    else:
+        sizes = [sizing(free, g * 1024**3) for g in manifest["remaining_gib"]]
     sizes = [min(size, 1024**2) for size in sizes] if manifest.get("smoke") else sizes
     maximum = max(sizes)
+    if fixed and free < maximum:
+        raise RuntimeError("fixed state does not fit free HBM")
     if shutil.disk_usage("/dev/shm").free < maximum + 1024**3:
         raise RuntimeError("RAM-backed filesystem too small; no disk fallback")
     available = next(
@@ -106,7 +119,7 @@ def execute(folder):
                 stdout=log,
                 check=True,
             )
-        for remaining, size in zip(manifest["remaining_gib"], sizes):
+        for remaining, size in experiment_points(manifest, sizes):
             c = dict(
                 config,
                 state_bytes=size,
@@ -114,7 +127,9 @@ def execute(folder):
                 capacity_mode=True,
                 worker_reserve_bytes=0,
             )
-            cfg = folder / f"leave-{remaining}g.json"
+            cfg = folder / (
+                "fixed-state.json" if fixed else f"leave-{remaining}g.json"
+            )
             save(cfg, c)
             try:
                 result = run(str(cfg), paced=True)
@@ -124,11 +139,15 @@ def execute(folder):
                         "remaining_target_gib": remaining,
                         "state_bytes": size,
                         "state_fraction_total": size / total,
+                        "fixed_state": fixed,
+                        "offload_bytes": summary.get("offload_bytes"),
                         "smoke": manifest.get("smoke", False),
                         "qwen_smoke": manifest.get("qwen_smoke", False),
                         "diagnostic": manifest.get("qwen_smoke", False),
                         "status": summary["pacing_result"],
                         "deadline_ns": summary["deadline_ns"],
+                        "slowdown_range": summary.get("slowdown_range"),
+                        "slowdown_sample_size": summary.get("slowdown_sample_size"),
                         "result_directory": str(result.relative_to(ROOT)),
                         "runs": summary["runs"],
                     }
@@ -138,6 +157,7 @@ def execute(folder):
                     {
                         "remaining_target_gib": remaining,
                         "state_bytes": size,
+                        "fixed_state": fixed,
                         "status": "training capacity-infeasible",
                         "claim": "Only this fixed training configuration failed allocation",
                     }
@@ -147,6 +167,7 @@ def execute(folder):
                     {
                         "remaining_target_gib": remaining,
                         "state_bytes": size,
+                        "fixed_state": fixed,
                         "status": "failed",
                         "error": type(e).__name__,
                         "message": str(e),
@@ -174,6 +195,8 @@ def main():
     p.add_argument("--time")
     p.add_argument("--config", default="configs/lockdown.json")
     p.add_argument("--remaining-gib", type=int, nargs="+", default=[8, 4, 2])
+    p.add_argument("--fixed-state", action="store_true")
+    p.add_argument("--reservation")
     a = p.parse_args()
     if a.command == "submit":
         if a.profile and not a.qwen_smoke:
@@ -182,11 +205,18 @@ def main():
             )
         if a.smoke and a.qwen_smoke:
             raise ValueError("choose either synthetic or Qwen smoke")
+        if a.fixed_state and (a.smoke or a.qwen_smoke):
+            raise ValueError("--fixed-state is not a smoke mode")
         folder = ROOT / "results" / ("capacity-" + uuid.uuid4().hex[:12])
         folder.mkdir(parents=True)
         config = load(
             ROOT / ("configs/lockdown-pace-smoke.json" if a.smoke else a.config)
         )
+        if a.fixed_state:
+            if "fixed_deadline_ns" not in config:
+                raise ValueError("fixed-state experiment requires a frozen deadline")
+            if not config.get("state_bytes"):
+                raise ValueError("fixed-state experiment requires a state size")
         if a.qwen_smoke:
             if config["training"].get("workload") != "qwen_lora":
                 raise ValueError("--qwen-smoke requires the Qwen config")
@@ -211,6 +241,8 @@ def main():
                 "smoke": a.smoke,
                 "qwen_smoke": a.qwen_smoke,
                 "profile": a.profile,
+                "fixed_state": a.fixed_state,
+                "reservation": a.reservation,
             },
         )
         cmd = (
@@ -231,6 +263,8 @@ def main():
             cmd += ["--partition=" + a.partition]
         if a.nodelist:
             cmd += ["--nodelist=" + a.nodelist]
+        if a.reservation:
+            cmd += ["--reservation=" + a.reservation]
         cmd += ["scripts/lockdown_batch.sh", str(ROOT), str(folder)]
         result = subprocess.run(cmd, capture_output=True, text=True)
         if result.returncode:
