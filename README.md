@@ -367,6 +367,54 @@ outputs match the baselines, the adapter changed, and inference stays resident
 for the whole training interval. The ratio is a timed same-device comparison
 for one seed, not a bound across hosts or checkpoints.
 
+### Verified training hardware result
+
+Node: one allocated NVIDIA H100 NVL, 99,951,706,112 B HBM, driver API 13.2,
+CUDA runtime 12.8, firmware unavailable. Qwen2.5-32B-Instruct BF16 at revision
+`5ede1c97bbab6ce5cda5812749b4c0bdf79b18dd`; vLLM 0.10.1, Transformers 4.55.2;
+LoRA training under torch 2.8.0, DeepSpeed 0.18.2, PEFT 0.17.1; source commit
+`467f15c` (working tree dirty only by untracked environment symlinks and job
+logs).
+
+After vLLM started, 19,604,766,720 B were free. The state was sized to
+8,867,348,480 B (8.87% of HBM), leaving 10,184,818,688 B free after prover
+allocation. The trainer reserved at most 6,406,799,360 B and entered the timed
+window with 1,765,146,624 B free, ending with 1,530,265,600 B. Training was 20
+measured steps, microbatch 4, accumulation 4, sequence 512: 163,520 predicted
+tokens after 10 warmup steps.
+
+| Run | Steps | Elapsed (s) | Tokens/s | Slowdown |
+|---|---:|---:|---:|---:|
+| Bare training | 20 | 452.822 | 361.113 | 1.000× |
+| Training beside inference and prover | 20 | 1129.606 | 144.758 | 2.495× |
+
+Training slowdown is the ratio of bare to constrained tokens per second,
+timed with `time.monotonic_ns` around the measured steps only. Inference ran
+20 repeats of the 200-prompt corpus for 1496.101 s, 74.805 s per repeat against
+58.433 s and 58.396 s baselines, a 1.281× slowdown. Training ended before
+inference, so the approved workload stayed resident throughout.
+
+The deadline came from calibration of the same 8,867,348,480 B state without
+training: block p99 values 188.860, 191.205 and 194.582 ms over 158 rounds;
+1.25 times the largest, rounded up, is 243,227,480 ns. The constrained run
+issued 1,268 challenges, replaying all 1,268 correctly and passing 3/3 CPU spot
+checks, with latency p50 183.281 ms, p99 217.452 ms and range
+79.574–233.364 ms. No response was late and no slot was missed. All 200 output
+sequences matched both baselines.
+
+Raw run: `results/qwen-a13d85380b63`; calibration run
+`results/qwen-f1e6fe326a8f`; deadline
+`results/qwen-deadline-8867348480-9aafc372753a.json`. Rebuild the report from
+the saved files with `bash scripts/qwen.sh report RESULTS_DIRECTORY`.
+
+Limitations: one seed and one device. The deadline is calibrated with inference
+and the prover but without training, matching a verifier that does not model
+the attacker's workload. Training intensity is fixed; no pause or pacing search
+was run, so the figure is for continuous training at microbatch 4. Only three
+CPU spot checks are implementation-independent; GPU replay shares the worker
+implementation. The challenge covers filler, not the trained weights or KV
+cache.
+
 The inference checkpoint is selected by `model` in configs/qwen.json. The current default is Qwen/Qwen2.5-7B-Instruct to reduce download storage; 32B remains selectable. Prepare downloads the configured checkpoint and stores separate revision manifests for each model. Both comparison modes use the same snapshot. Changing the model changes the benchmark; do not compare throughput as if runs used identical workloads. A partial 32B cache is not deleted by this change and may still exhaust the storage quota. Model size changes weight storage, not the fixed vLLM 0.80 GPU-memory utilization setting.
 
 The inference environment pins Transformers 4.55.2 alongside vLLM 0.10.1. Newer Transformers versions can remove tokenizer attributes expected by this vLLM release. After updating the project, repair an existing environment with `.venv-qwen/bin/python -m pip install -r scripts/requirements-qwen.txt` and check dependency consistency with `.venv-qwen/bin/python -m pip check`. The installer uses python3 by default; set QWEN_PYTHON to select another interpreter. Use Python 3.11 or 3.12 for the pinned inference stack.

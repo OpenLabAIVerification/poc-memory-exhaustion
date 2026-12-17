@@ -1,5 +1,6 @@
 /target/
 /results/
 __pycache__/
-/.venv-qwen/
-/.venv-lockdown/
+/.venv-qwen
+/.venv-lockdown
+/qwen-*.log
