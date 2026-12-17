@@ -68,6 +68,14 @@ class SizingTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             qwen.plan_state_bytes(1000, 100, 100)
 
+    def test_training_reserve(self):
+        self.assertEqual(qwen.plan_state_bytes(1000, 800, 100, None, 200), 480)
+        self.assertEqual(qwen.plan_state_bytes(1000, 800, 100, 448, 200), 448)
+        with self.assertRaises(ValueError):
+            qwen.plan_state_bytes(1000, 800, 100, 512, 200)
+        with self.assertRaises(ValueError):
+            qwen.plan_state_bytes(1000, 800, 700, None, 200)
+
     def test_coverage(self):
         report = qwen.coverage(600, 1000, 200)
         self.assertEqual(report["unverified_bytes"], 200)
@@ -128,6 +136,86 @@ class ConfigTests(unittest.TestCase):
             qwen.load_config(
                 self.write({"model": "m", "calibration": {"multiplier": 1.0}})
             )
+
+    def training(self, overrides=None):
+        block = {
+            "model": "m",
+            "revision": "a" * 40,
+            "microbatch": 4,
+            "accumulation": 4,
+            "sequence": 512,
+            "warmup_steps": 1,
+            "steps": 3,
+            "learning_rate": 0.0001,
+            "inference_repeats": 2,
+        }
+        block.update(overrides or {})
+        return {"model": "m", "training": block}
+
+    def test_training_defaults(self):
+        config = qwen.load_config(self.write(self.training()))
+        self.assertEqual(config["training"]["workload"], "qwen_lora")
+        self.assertIsNone(config["training"]["python"])
+        self.assertEqual(config["training_reserve_bytes"], 0)
+
+    def test_training_revision_validation(self):
+        with self.assertRaises(ValueError):
+            qwen.load_config(self.write(self.training({"revision": "main"})))
+
+    def test_training_python_must_exist(self):
+        with self.assertRaises(ValueError):
+            qwen.load_config(self.write(self.training({"python": "missing-python"})))
+
+    def test_training_step_validation(self):
+        with self.assertRaises(ValueError):
+            qwen.load_config(self.write(self.training({"steps": 0})))
+
+    def test_training_record_slowdown(self):
+        config = qwen.load_config(
+            self.write(
+                {
+                    "model": "m",
+                    "training_reserve_bytes": 64,
+                    "training": self.training()["training"],
+                }
+            )
+        )
+
+        def record(tokens_per_s, end_ns=50):
+            return {
+                "end_ns": end_ns,
+                "elapsed_s": 10.0,
+                "tokens": 100,
+                "tokens_per_s": tokens_per_s,
+                "steps": 3,
+                "parameter_changed": True,
+                "nonzero_adapter_gradient": True,
+                "max_allocated_bytes": 1,
+                "max_reserved_bytes": 2,
+                "hbm_before_training": [3, 4],
+                "hbm_after_training": [3, 4],
+                "host_peak_rss_bytes": 5,
+                "checkpoint_revision": "a" * 40,
+                "losses": [1.0, 0.9, 0.8],
+            }
+
+        report = qwen.training_record(
+            config,
+            record(10.0),
+            record(2.0),
+            [{"end_ns": 10}, {"end_ns": 10}, {"end_ns": 100}],
+        )
+        self.assertEqual(report["slowdown"], 5.0)
+        self.assertTrue(report["inference_covered_training"])
+        self.assertEqual(report["constrained"]["last_loss"], 0.8)
+        self.assertFalse(
+            qwen.training_record(
+                config,
+                record(10.0),
+                record(2.0, end_ns=100),
+                [{"end_ns": 10}, {"end_ns": 10}, {"end_ns": 99}],
+            )["inference_covered_training"]
+        )
 
     def test_deadline_file(self):
         record = {

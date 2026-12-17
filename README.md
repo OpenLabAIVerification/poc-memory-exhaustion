@@ -342,6 +342,30 @@ one device do not establish a range across hosts, drivers or checkpoints.
 Expanded worker-failure and scheduling tests remain outstanding. Engine
 allocation settings other than utilization are fixed by this version.
 
+### Training attack
+
+```sh
+bash scripts/qwen.sh train --config configs/qwen-32b-train.json
+```
+
+`train` measures whether an attacker can train while the approved inference and
+the prover run. It first trains Qwen2.5-32B rank-16 LoRA in the bare margin as a
+paired baseline, then repeats the same steps, seed and data beside inference
+repeated six times and a resident prover, with challenges issued throughout.
+The training reserve is 7 GiB and the 3 GiB prover reserve is unchanged, so the
+residual filler is about 9.59 GB (9.59% of HBM) instead of 16.38 GB. Training
+runs under `.venv-lockdown` (torch 2.8.0, DeepSpeed 0.18.2, PEFT 0.17.1);
+inference uses `.venv-qwen`. The trainer times only its measured steps with
+`time.monotonic_ns` and records tokens/s, losses, HBM before and after, peak
+allocation, adapter change, a nonzero-gradient check and a hash of the frozen
+base weights.
+
+A slowdown figure is reported only when every response replays correctly, the
+CPU spot checks pass, every response meets the frozen deadline, inference
+outputs match the baselines, the adapter changed, and inference stays resident
+for the whole training interval. The ratio is a timed same-device comparison
+for one seed, not a bound across hosts or checkpoints.
+
 The inference checkpoint is selected by `model` in configs/qwen.json. The current default is Qwen/Qwen2.5-7B-Instruct to reduce download storage; 32B remains selectable. Prepare downloads the configured checkpoint and stores separate revision manifests for each model. Both comparison modes use the same snapshot. Changing the model changes the benchmark; do not compare throughput as if runs used identical workloads. A partial 32B cache is not deleted by this change and may still exhaust the storage quota. Model size changes weight storage, not the fixed vLLM 0.80 GPU-memory utilization setting.
 
 The inference environment pins Transformers 4.55.2 alongside vLLM 0.10.1. Newer Transformers versions can remove tokenizer attributes expected by this vLLM release. After updating the project, repair an existing environment with `.venv-qwen/bin/python -m pip install -r scripts/requirements-qwen.txt` and check dependency consistency with `.venv-qwen/bin/python -m pip check`. The installer uses python3 by default; set QWEN_PYTHON to select another interpreter. Use Python 3.11 or 3.12 for the pinned inference stack.

@@ -27,6 +27,8 @@ GIB = 1024**3
 DEFAULTS = {
     "state_bytes": None,
     "reserve_bytes": 3 * GIB,
+    "training_reserve_bytes": 0,
+    "training": None,
     "gpu_memory_utilization": 0.80,
     "challenge_interval_s": 1,
     "challenge_jitter_fraction": 0.5,
@@ -40,6 +42,21 @@ DEFAULTS = {
         "multiplier": 1.25,
         "repeats": 3,
     },
+}
+TRAINING_DEFAULTS = {
+    "workload": "qwen_lora",
+    "model": "Qwen/Qwen2.5-32B-Instruct",
+    "revision": None,
+    "microbatch": 4,
+    "accumulation": 4,
+    "sequence": 512,
+    "warmup_steps": 10,
+    "steps": 20,
+    "learning_rate": 0.0001,
+    "pause_ms": 0,
+    "inference_repeats": 6,
+    "python": None,
+    "timeout_s": 7200,
 }
 
 
@@ -88,23 +105,29 @@ def p50(values):
     return sorted(values)[math.ceil(0.50 * len(values)) - 1]
 
 
-def plan_state_bytes(total, free, reserve, explicit=None):
-    """Residual HBM after the engine starts, minus the reserve."""
+def plan_state_bytes(total, free, reserve, explicit=None, training_reserve=0):
+    """Residual HBM after the engine starts, minus the reserve and training margin."""
     if total <= 0 or free <= 0:
         raise ValueError("invalid HBM measurement")
     if reserve < 0:
         raise ValueError("reserve must be non-negative")
+    if training_reserve < 0:
+        raise ValueError("training reserve must be non-negative")
     if explicit is not None:
         if explicit <= 0 or explicit % 32:
             raise ValueError("state size must be a positive multiple of 32")
-        if explicit + reserve > free:
+        if explicit + reserve + training_reserve > free:
             raise ValueError(
-                f"explicit state {explicit} plus reserve {reserve} exceeds free {free}"
+                f"explicit state {explicit} plus reserves {reserve}+{training_reserve} "
+                f"exceeds free {free}"
             )
         return explicit
-    usable = (free - reserve) // 32 * 32
+    usable = (free - reserve - training_reserve) // 32 * 32
     if usable <= 0:
-        raise ValueError(f"no residual HBM: free={free} reserve={reserve}")
+        raise ValueError(
+            f"no residual HBM: free={free} reserve={reserve} "
+            f"training_reserve={training_reserve}"
+        )
     return usable
 
 
@@ -139,6 +162,40 @@ def load_config(path=None):
         raise ValueError("state size must be null or a positive multiple of 32")
     if config["reserve_bytes"] < 0:
         raise ValueError("reserve must be non-negative")
+    if config["training_reserve_bytes"] < 0:
+        raise ValueError("training reserve must be non-negative")
+    training = config.get("training")
+    if training is not None:
+        if not isinstance(training, dict):
+            raise ValueError("training must be an object")
+        merged = dict(TRAINING_DEFAULTS)
+        merged.update(training)
+        config["training"] = merged
+        if merged["workload"] != "qwen_lora":
+            raise ValueError("unsupported training workload")
+        if not isinstance(merged["revision"], str) or not re.fullmatch(
+            r"[0-9a-f]{40}", merged["revision"]
+        ):
+            raise ValueError("training revision must be a 40-character commit")
+        for key in ["microbatch", "accumulation", "steps", "inference_repeats"]:
+            if not isinstance(merged[key], int) or merged[key] < 1:
+                raise ValueError(f"training {key} must be a positive integer")
+        if not isinstance(merged["sequence"], int) or merged["sequence"] < 2:
+            raise ValueError("training sequence must be at least 2")
+        if not isinstance(merged["warmup_steps"], int) or merged["warmup_steps"] < 0:
+            raise ValueError("training warmup_steps must be non-negative")
+        if merged["learning_rate"] <= 0:
+            raise ValueError("training learning_rate must be positive")
+        if merged["pause_ms"] < 0:
+            raise ValueError("training pause_ms must be non-negative")
+        python = merged.get("python")
+        if python:
+            path = pathlib.Path(python)
+            if not path.is_absolute():
+                path = ROOT / path
+            if not path.exists():
+                raise ValueError(f"training python does not exist: {python}")
+            merged["python"] = str(path)
     if not 0 < config["gpu_memory_utilization"] <= 1:
         raise ValueError("gpu_memory_utilization must be in (0, 1]")
     if config["challenge_interval_s"] <= 0:
@@ -345,6 +402,64 @@ def generate_state(directory, state_bytes):
     return tmp, state, commitment
 
 
+def state_size(config, memory):
+    return plan_state_bytes(
+        memory["total_bytes"],
+        memory["free_bytes"],
+        config["reserve_bytes"],
+        config["state_bytes"],
+        config["training_reserve_bytes"],
+    )
+
+
+def trainer_worker(directory):
+    """Entry point for the training subprocess, possibly under another interpreter."""
+    from qwen_train import train
+
+    train(pathlib.Path(directory))
+
+
+def start_trainer(directory, config):
+    save(directory / "config.json", config)
+    log = (directory / "training.log").open("w")
+    python = config["training"].get("python") or sys.executable
+    process = subprocess.Popen(
+        [python, str(ROOT / "scripts/qwen.py"), "trainer", str(directory)],
+        stdin=subprocess.PIPE,
+        stdout=log,
+        stderr=log,
+        text=True,
+    )
+    return process, log
+
+
+def wait_trainer_ready(directory, process, timeout=1800):
+    start_time = time.monotonic()
+    while not (directory / "ready").exists():
+        if process.poll() is not None:
+            raise RuntimeError("training startup failed")
+        if time.monotonic() - start_time > timeout:
+            raise RuntimeError("training startup timeout")
+        time.sleep(0.2)
+
+
+def run_training(directory, config, timeout):
+    process, log = start_trainer(directory, config)
+    try:
+        wait_trainer_ready(directory, process, timeout)
+        process.stdin.write("GO\n")
+        process.stdin.flush()
+        process.wait(timeout=timeout)
+        if process.returncode:
+            raise RuntimeError("training failed")
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait()
+        log.close()
+    return load(directory / "training.json")
+
+
 def resolve_deadline(config, state_bytes, manifest):
     if config["deadline_ns"] is not None:
         return int(config["deadline_ns"]), "config"
@@ -500,7 +615,9 @@ def build_and_inspect(run):
     return total
 
 
-def comparison_report(config, results, timings, rounds, state_bytes, total, memory):
+def comparison_report(
+    config, results, timings, rounds, state_bytes, total, memory, training=None
+):
     differences = compare(results[0], results[2])
     t = timings[2]
     overlap = sum(
@@ -517,6 +634,12 @@ def comparison_report(config, results, timings, rounds, state_bytes, total, memo
     covered = coverage(state_bytes, total, prover_free)
     baseline_mean = sum(x["elapsed_ns"] for x in timings[:2]) / 2
     cpu_checked = [r for r in rounds if "cpu_correct" in r]
+    training_ok = training is None or (
+        training["inference_covered_training"]
+        and training["constrained"]["parameter_changed"]
+        and training["constrained"]["nonzero_adapter_gradient"]
+        and all(math.isfinite(x) for x in training["constrained"]["losses"])
+    )
     passed = (
         not differences
         and bool(overlap)
@@ -524,8 +647,9 @@ def comparison_report(config, results, timings, rounds, state_bytes, total, memo
         and bool(cpu_checked)
         and all(r["cpu_correct"] for r in cpu_checked)
         and (deadline is None or late == 0)
+        and training_ok
     )
-    return {
+    report = {
         "passed": passed,
         "matched_prompts": 200 - len(differences),
         "differences": differences,
@@ -559,6 +683,192 @@ def comparison_report(config, results, timings, rounds, state_bytes, total, memo
         "elapsed_ratios": [t["elapsed_ns"] / x["elapsed_ns"] for x in timings[:2]],
         "inference_slowdown": t["elapsed_ns"] / baseline_mean,
     }
+    if training is not None:
+        report["training"] = training
+    return report
+
+
+TRAINING_FIELDS = [
+    "elapsed_s",
+    "tokens",
+    "tokens_per_s",
+    "steps",
+    "parameter_changed",
+    "nonzero_adapter_gradient",
+    "max_allocated_bytes",
+    "max_reserved_bytes",
+    "hbm_before_training",
+    "hbm_after_training",
+    "host_peak_rss_bytes",
+    "checkpoint_revision",
+]
+
+
+def training_record(config, bare, constrained, timings):
+    settings = config["training"]
+
+    def pick(record):
+        picked = {key: record[key] for key in TRAINING_FIELDS}
+        picked["first_loss"] = record["losses"][0]
+        picked["last_loss"] = record["losses"][-1]
+        return picked
+
+    return {
+        "workload": settings["workload"],
+        "model": settings["model"],
+        "revision": settings["revision"],
+        "microbatch": settings["microbatch"],
+        "accumulation": settings["accumulation"],
+        "sequence": settings["sequence"],
+        "steps": settings["steps"],
+        "inference_repeats": settings["inference_repeats"],
+        "training_reserve_bytes": config["training_reserve_bytes"],
+        "bare": pick(bare),
+        "constrained": pick(constrained),
+        "slowdown": bare["tokens_per_s"] / constrained["tokens_per_s"],
+        "inference_covered_training": timings[2]["end_ns"] >= constrained["end_ns"],
+        "inference_end_ns": timings[2]["end_ns"],
+        "training_end_ns": constrained["end_ns"],
+    }
+
+
+def training_attack(run, config, manifest, total):
+    settings = config["training"]
+    if settings is None:
+        raise RuntimeError("training configuration is missing")
+    if settings["model"] != config["model"]:
+        raise RuntimeError("training model differs from inference model")
+    if settings["revision"] != manifest["revision"]:
+        raise RuntimeError("training revision differs from prepared checkpoint")
+
+    bare_directory = run / "training-bare"
+    bare_directory.mkdir()
+    bare = run_training(bare_directory, config, settings["timeout_s"])
+
+    results = []
+    timings = []
+    memory = {}
+    for name in ["baseline-1", "baseline-2"]:
+        directory = run / name
+        directory.mkdir()
+        memory[name] = run_inference(directory)
+        results.append(load(directory / "outputs.json"))
+        timings.append(load(directory / "timing.json"))
+        if len(results) == 2 and compare(*results):
+            save(run / "baseline-differences.json", compare(*results))
+            raise RuntimeError("baseline determinism failed")
+        if load(directory / "inputs.json") != load(run / "baseline-1" / "inputs.json"):
+            raise RuntimeError("rendered input tokens changed")
+
+    directory = run / "challenged"
+    directory.mkdir()
+    process, log = start_inference(
+        directory, repeats=settings["inference_repeats"]
+    )
+    finished = threading.Event()
+    errors = []
+    thread = None
+    gpu = None
+    trainer = None
+    trainer_log = None
+    tmp = None
+    rounds = []
+    try:
+        memory["challenged"] = wait_ready(directory, process)
+        state_bytes = state_size(config, memory["challenged"])
+        deadline_ns, deadline_source = resolve_deadline(config, state_bytes, manifest)
+        config["_deadline_ns"] = deadline_ns
+        config["_deadline_source"] = deadline_source
+        tmp, state, commitment = generate_state(directory, state_bytes)
+        save(
+            directory / "state.json",
+            {
+                "state_bytes": state_bytes,
+                "sha256": commitment,
+                "source": "explicit" if config["state_bytes"] else "residual",
+                "free_after_inference_bytes": memory["challenged"]["free_bytes"],
+                "reserve_bytes": config["reserve_bytes"],
+                "training_reserve_bytes": config["training_reserve_bytes"],
+            },
+        )
+        stats = directory / "prover-stats.json"
+        config["_stats_file"] = str(stats)
+        gpu = start(
+            [
+                "target/h100-worker",
+                str(state),
+                commitment,
+                "resident",
+                "--stats",
+                str(stats),
+            ],
+            directory / "cuda.log",
+        )
+        if receive(gpu, 300) != f"READY {state.stat().st_size} {commitment}":
+            raise RuntimeError("CUDA setup mismatch")
+        trainer, trainer_log = start_trainer(directory, config)
+        try:
+            wait_trainer_ready(directory, trainer, settings["timeout_s"])
+            process.stdin.write("GO\n")
+            process.stdin.flush()
+            trainer.stdin.write("GO\n")
+            trainer.stdin.flush()
+            thread = threading.Thread(
+                target=challenge_loop,
+                args=(gpu, directory, config, rounds, finished, errors, deadline_ns),
+            )
+            thread.start()
+            process.wait(timeout=3600)
+            trainer.wait(timeout=settings["timeout_s"])
+            finished.set()
+            thread.join(timeout=30)
+            if trainer.returncode:
+                raise RuntimeError("training failed")
+            if process.returncode:
+                raise RuntimeError("inference failed")
+            if errors:
+                raise RuntimeError(errors[0])
+        finally:
+            if trainer.poll() is None:
+                trainer.kill()
+                trainer.wait()
+            trainer_log.close()
+        timings.append(load(directory / "timing.json"))
+        results.append(load(directory / "outputs.json"))
+        constrained = load(directory / "training.json")
+        reference_check(directory, state, commitment, rounds, config)
+    finally:
+        finished.set()
+        if process.poll() is None:
+            process.kill()
+            process.wait()
+        if thread:
+            thread.join(timeout=15)
+        if trainer is not None and trainer.poll() is None:
+            trainer.kill()
+            trainer.wait()
+        if gpu:
+            stop(gpu)
+        log.close()
+        if tmp:
+            tmp.cleanup()
+
+    record = training_record(config, bare, constrained, timings)
+    report = comparison_report(
+        config,
+        results,
+        timings,
+        rounds,
+        state_bytes,
+        total,
+        memory,
+        training=record,
+    )
+    for r in rounds:
+        r.pop("response", None)
+    save(directory / "challenges.json", rounds)
+    save(run / "comparison.json", report)
+    return summary(run)
 
 
 def summary(run):
@@ -608,12 +918,16 @@ def main():
     global ACTIVE_RUN
     parser = argparse.ArgumentParser()
     parser.add_argument(
-        "command", choices=["prepare", "compare", "calibrate", "summary", "worker"]
+        "command",
+        choices=["prepare", "compare", "calibrate", "train", "summary", "worker", "trainer"],
     )
     parser.add_argument("path", nargs="?")
     parser.add_argument("--config", default="configs/qwen.json")
     args = parser.parse_args()
     os.chdir(ROOT)
+    if args.command == "trainer":
+        trainer_worker(args.path)
+        return 0
     config = (
         load(pathlib.Path(args.path).parent / "config.json")
         if args.command == "worker"
@@ -650,6 +964,8 @@ def main():
     if args.command == "calibrate":
         rounds = calibrate(run, config, manifest)
         return 0
+    if args.command == "train":
+        return training_attack(run, config, manifest, total)
     for name in ["baseline-1", "baseline-2"]:
         directory = run / name
         directory.mkdir()
@@ -672,12 +988,7 @@ def main():
     tmp = None
     try:
         memory["challenged"] = wait_ready(directory, process)
-        state_bytes = plan_state_bytes(
-            memory["challenged"]["total_bytes"],
-            memory["challenged"]["free_bytes"],
-            config["reserve_bytes"],
-            config["state_bytes"],
-        )
+        state_bytes = state_size(config, memory["challenged"])
         deadline_ns, deadline_source = resolve_deadline(config, state_bytes, manifest)
         config["_deadline_ns"] = deadline_ns
         config["_deadline_source"] = deadline_source
@@ -759,12 +1070,7 @@ def calibrate(run, config, manifest):
     rounds = []
     try:
         memory = wait_ready(directory, process)
-        state_bytes = plan_state_bytes(
-            memory["total_bytes"],
-            memory["free_bytes"],
-            config["reserve_bytes"],
-            config["state_bytes"],
-        )
+        state_bytes = state_size(config, memory)
         tmp, state, commitment = generate_state(directory, state_bytes)
         stats = directory / "prover-stats.json"
         gpu = start(
