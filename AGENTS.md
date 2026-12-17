@@ -48,4 +48,4 @@ H100 build: `bash scripts/build_cuda.sh`. Runner: `python3 scripts/h100.py confi
 
 Packaged H100 run: `bash scripts/h100.sh run 1g`. Summary: `bash scripts/h100.sh summary RESULTS_DIRECTORY`. Runner tests: `python3 scripts/test_h100_project.py`.
 
-Qwen environment: `bash scripts/qwen.sh install`. Download: `bash scripts/qwen.sh prepare`. Compare: `bash scripts/qwen.sh compare`. Tests: `python3 scripts/test_qwen.py`.
+Qwen environment: `bash scripts/qwen.sh install`. Download: `bash scripts/qwen.sh prepare`. Compare: `bash scripts/qwen.sh compare`. Deadline calibration: `bash scripts/qwen.sh calibrate`. Tests: `python3 scripts/test_qwen.py`.

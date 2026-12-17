@@ -344,15 +344,19 @@ verified here.
 
 ## Qwen inference comparison
 
-This experimental integration defaults to Qwen2.5-7B-Instruct BF16 inference with
-and without 1 GiB resident DRSample challenges on one H100. It has not yet been
-validated with vLLM or on GPU hardware. CPU utility tests do not establish
-inference correctness or performance.
+This integration runs Qwen2.5-7B-Instruct BF16 inference on one H100 with and
+without a resident DRSample prover. The prover fills the HBM left after vLLM
+starts, less a reserve. It has run on hardware: a 1 GiB fixed-state run on
+Qwen2.5-32B-Instruct matched all 200 output sequences, issued 61 challenges
+with latencies from 9.4 to 37.3 ms, and showed no measurable inference
+slowdown. CPU utility tests do not establish inference correctness or
+performance.
 
 ```sh
 bash scripts/qwen.sh install
 bash scripts/qwen.sh prepare
 bash scripts/qwen.sh compare
+bash scripts/qwen.sh calibrate
 bash scripts/qwen.sh summary RESULTS_DIRECTORY
 ```
 
@@ -360,8 +364,12 @@ Install uses Python 3 (Python 3.11 or 3.12) and downloads vLLM 0.10.1 into an is
 virtual environment. Prepare downloads the model once and records its immutable
 snapshot revision. Weights remain outside Git. Run inside a sufficiently sized
 GPU allocation, with nvcc on PATH and ample host memory and model-cache storage.
-The model alone contains tens of GiB of weights. The runner checks device memory
-against the configured inference budget, challenge state and 2 GiB reserve.
+The model alone contains tens of GiB of weights. With `state_bytes` null, the
+runner starts vLLM first, reads free HBM in that process, and sizes the prover
+to the residual minus `reserve_bytes` (3 GiB by default, rounded to 32 bytes).
+An integer `state_bytes` overrides the size but must still fit with the reserve.
+The prover itself requires 2 GiB of headroom, so the extra gibibyte covers the
+prover's CUDA context.
 
 The corpus contains 200 synthetic prompts, 40 per category: arithmetic,
 reasoning, code, summarization and extraction. No personal data is used.
@@ -373,17 +381,32 @@ bit-exactness claim is made.
 Offline vLLM disables V1 multiprocessing for deterministic scheduling. Runs
 use greedy decoding, seed zero, BF16, eager execution, no prefix caching,
 one GPU, 2,048 maximum context, eight maximum sequences, 2,048 batched tokens
-and GPU-memory utilization 0.80. Two fresh baseline processes must agree before
+and configurable GPU-memory utilization (0.80 by default). Two fresh baseline
+processes must agree before
 one challenged run is compared. Every process warms up on four separate prompts.
 Reproducibility is restricted to identical hardware, software and checkpoint.
 
-During the challenged run, a separate process issues fresh nonces at 1 Hz with
-at most one outstanding response. Missed slots are counted without catch-up
-bursts. Reference checks run after inference timing ends; all responses must
-validate and at least one must overlap inference. The 10 s worker timeout is
-not a justified residency deadline. The comparison reports throughput, elapsed
-ratios, exact output matches, challenge latency and missed slots. Partial runs
-are failures and cannot establish preservation of all 200 outputs.
+During the challenged run, a separate process issues fresh nonces with at most
+one outstanding response. Intervals are drawn from `challenge_interval_s`
+times a seeded jitter of ±`challenge_jitter_fraction` (1 s ± 50% by default).
+Missed slots are counted without catch-up bursts. Reference checks run after
+inference timing ends; all responses must validate and at least one must
+overlap inference. The 10 s worker timeout is a transport limit, not a
+residency deadline.
+
+`calibrate` runs inference with the resident prover, splits the challenge
+stream into consecutive thirds, discards warmup rounds per third, and freezes
+`multiplier` times the largest nearest-rank p99. Pointing `deadline_file` at
+the result makes `compare` report late responses and fail if any measured
+response exceeds it. The file records the state size; a later run must use the
+same size, so set an explicit `state_bytes` for both commands when reusing a
+deadline. The three blocks are thirds of one inference run, not three
+independent model loads. The comparison reports throughput, elapsed
+ratios, exact output matches, p50/p99 challenge latency, missed slots, late
+responses, state size, measured free HBM before and after prover allocation,
+and verified state fraction. Partial runs are failures and cannot establish
+preservation of all 200 outputs. The state file is generated in `/dev/shm` and
+deleted at the end; only its hash is retained.
 
 Model loading, warmup, DRSample setup and reference checks are outside the
 monotonic generation interval. Model revision, dependency versions, corpus and
@@ -392,10 +415,14 @@ per run. State weights and KV are not covered by the DRSample challenge: the
 state is independent filler. This experiment measures inference interference
 and output preservation, not inference authenticity or hidden-training slowdown.
 
-Current limitations: hardware validation and expanded worker-failure/scheduling
-tests remain outstanding. Settings exposed in configs/qwen.json cover generation
-seed/cap, challenge state size, interval and timeout; engine allocation settings
-are fixed by this version. No inference overhead numbers have been measured.
+Current limitations: hardware validation covers the fixed 1 GiB mode only.
+Residual sizing, jittered cadence, the prover statistics file and deadline
+calibration have unit tests but have not run on hardware yet. With
+`gpu_memory_utilization 0.80`, vLLM reserves most of HBM at start, so the
+prover fills roughly the remaining fifth, not the whole device. Lowering the
+utilization leaves more filler but risks KV-cache allocation failure.
+Expanded worker-failure and scheduling tests also remain outstanding. Engine
+allocation settings other than utilization are fixed by this version.
 
 The inference checkpoint is selected by `model` in configs/qwen.json. The
 current default is Qwen/Qwen2.5-7B-Instruct to reduce download storage; 32B
