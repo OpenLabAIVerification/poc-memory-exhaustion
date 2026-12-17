@@ -1,0 +1,21 @@
+{
+  "model": "Qwen/Qwen2.5-32B-Instruct",
+  "corpus": "workloads/qwen200.json",
+  "state_bytes": null,
+  "reserve_bytes": 3221225472,
+  "gpu_memory_utilization": 0.8,
+  "challenge_interval_s": 1,
+  "challenge_jitter_fraction": 0.5,
+  "challenge_timeout_s": 10,
+  "deadline_ns": null,
+  "deadline_file": null,
+  "calibration": {
+    "blocks": 3,
+    "warmup_rounds": 5,
+    "min_rounds_per_block": 10,
+    "multiplier": 1.25,
+    "repeats": 3
+  },
+  "max_tokens": 128,
+  "seed": 0
+}

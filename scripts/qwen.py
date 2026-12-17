@@ -584,12 +584,13 @@ def main():
         "command", choices=["prepare", "compare", "calibrate", "summary", "worker"]
     )
     parser.add_argument("path", nargs="?")
+    parser.add_argument("--config", default="configs/qwen.json")
     args = parser.parse_args()
     os.chdir(ROOT)
     config = (
         load(pathlib.Path(args.path).parent / "config.json")
         if args.command == "worker"
-        else load_config()
+        else load_config(args.config)
     )
     manifest_file = model_manifest(config["model"])
     if args.command == "prepare":

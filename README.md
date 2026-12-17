@@ -358,6 +358,7 @@ bash scripts/qwen.sh prepare
 bash scripts/qwen.sh compare
 bash scripts/qwen.sh calibrate
 bash scripts/qwen.sh summary RESULTS_DIRECTORY
+bash scripts/qwen.sh compare --config configs/qwen-32b.json
 ```
 
 Install uses Python 3 (Python 3.11 or 3.12) and downloads vLLM 0.10.1 into an isolated ignored
