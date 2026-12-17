@@ -216,9 +216,11 @@ claim is made. The initial 10 s deadline is exploratory. CUDA event intervals
 exclude challenge upload and response download; full verifier timing includes
 them. All measurements are separate from setup and reference computation.
 
-Still outstanding: GPU recomputation, retained-fraction sweeps, pinned double
-buffers and overlapping transfers, full hardware metadata,
+Still outstanding: GPU recomputation, pinned double buffers and overlapping
+transfers, full hardware metadata,
 three setup-seed orchestration and independently archived hardware validation.
+Partial residency has since been implemented and tested under training; see
+the fixed-deadline outcome below.
 Do not interpret the transfer-only S-BT expression as a DRSample bound: local
 recomputation and CPU-only answering remain alternatives. No soundness theorem
 for the XOR response is claimed. The new CUDA/Rust path is an initial backend,
@@ -283,8 +285,9 @@ not measured or attested memory-residency totals.
 
 These runs show latency separation between the tested implementations.
 They do not establish a resident-byte lower bound. The deadline permits all
-three policies to finish. Optimized offload, partial residency and recomputation
-remain untested; the summary does not establish behavior across setup seeds.
+three policies to finish. Optimized offload, overlapping transfers and
+recomputation remain untested in that experiment; the summary does not establish
+behavior across setup seeds.
 
 Provenance is incomplete: raw round records, setup seed, exact device variant,
 driver, firmware and CUDA versions, measured commit and source hashes have not
@@ -473,11 +476,12 @@ allocation or tmux session for long runs. Existing experiments are unaffected.
 
 Local validation covers deadline boundaries, nearest-rank p99, token accounting
 and a test-double protocol/timeout exchange. PyTorch is not installed in the
-local development environment; tiny-model CPU training and full H100 validation
-remain unrun. A CPU-only training worker can be exercised with a tiny custom
-training configuration setting device to cpu; it is not a GPU measurement.
-No training-slowdown results have yet been measured. Optimized offload, partial
-residency and recomputation are still separate future attacks.
+local development environment. A CPU-only training worker can be exercised with
+a tiny custom training configuration setting device to cpu; it is not a GPU
+measurement. The Qwen training worker and partial-residency prover have since
+run on hardware; the fixed-deadline outcome is reported below. No passing
+configuration was found, so no training-slowdown figure exists. Overlapped
+offload and recomputation remain untested attacks.
 
 ### Paced resident training
 
@@ -492,7 +496,9 @@ synchronized-microbatch pauses of 0, 0.25, 0.5, 1, 2, 4, 8, 16, 32, 64, 128 and
 256 ms, using seed 101, ten warmup and twenty measured optimizer steps per
 candidate. Every candidate runs; there is no monotonicity assumption. Pauses
 are inside training timing and also apply during warmup. Model, global batch,
-optimizer and data generator remain unchanged. Current offload is excluded.
+optimizer and data generator remain unchanged. Offload is excluded by the
+default configuration; a configuration that lists `offload_bytes` sweeps the
+partial-residency prover instead.
 
 The fastest measured passing search candidate is selected by tokens/s. It then
 runs 200 measured steps for each configured confirmation seed (0, 1, 2). Each
@@ -505,7 +511,9 @@ If no candidate passes, that is the result rather than a widened deadline.
 A final independent idle holdout flags calibration drift. All responses are
 GPU-replayed and three randomly selected responses are CPU-checked before final
 status. Neither pause selection nor any local utility test establishes that a
-passing H100 training attack exists. The new hardware experiment is unrun.
+passing H100 training attack exists. The fixed-deadline hardware run is reported
+under *Training under the same constraints* below; it found no passing
+configuration.
 
 Round records now append through a bounded background writer instead of
 rewriting full history between responses. Queue overflow or writer failure is
@@ -569,11 +577,11 @@ State generation information, commitments, configuration and source hashes
 support regeneration without retaining the RAM-backed artifact.
 
 The --smoke job caps state at 1 MiB and uses a small model and shortened runs;
-it does not establish near-capacity behavior. Both the actual Slurm workflow
-and near-capacity H100 execution remain unvalidated locally. Numerical sizing,
-source-change detection, streamed SHA and prefix reference behavior have CPU
-checks. GPU memory allocation, cancellation and CUDA prefix handling require
-hardware testing before results can be reported.
+it does not establish near-capacity behavior. The actual Slurm workflow and
+near-capacity H100 execution have since run on hardware (see *Reported
+near-capacity prover result* and the fixed-deadline outcome below). Numerical
+sizing, source-change detection, streamed SHA and prefix reference behavior
+also have CPU checks. Cancellation cleanup has not been exercised on hardware.
 
 
 ### Qwen LoRA lockdown training
@@ -667,8 +675,9 @@ runs are diagnostic and must not supply scored hardware throughput.
 
 Local validation covers runner behavior, batch accounting, failed-candidate
 selection, host-budget boundaries and memory-request overrides. The tiny CUDA
-comparison, full-model smoke and full H100 NVL sweep remain unrun here because
-the development environment has no PyTorch or CUDA. No GPU slowdown is claimed.
+update comparison passed on hardware, and the full-model fixed-state study ran
+and is reported below. Those runs were not made on this development machine,
+which has no PyTorch or CUDA. No GPU slowdown is claimed.
 
 CPU offload requires Ninja and a working C++ compiler. Qwen preflight now builds
 or loads the DeepSpeed CPUAdam extension before generating the verifier state.
@@ -683,8 +692,10 @@ parameter reuse distance to zero and the live-parameter threshold to 100 million
 elements. These favor lower GPU residency over transfer throughput; they do not
 cap the memory needed by an individual module. The worker defaults to expandable
 PyTorch allocation segments unless the allocator configuration is already set.
-This tuning remains unvalidated on hardware. Compare constrained and bare runs
-with identical settings; do not infer that the 8 GiB allowance now fits.
+This tuning was exercised by the fixed-state study: 8 GiB offload started and
+completed 20-step training candidates; 1, 2 and 4 GiB did not fit. Compare
+constrained and bare runs with identical settings; do not infer that the 8 GiB
+allowance now fits.
 
 
 ### Prover-only HBM occupancy search
@@ -731,20 +742,19 @@ Node: 333 GB host RAM; one allocated NVIDIA H100 NVL with 94 GB HBM.
 After resident prover allocation, CUDA reported **8,978,432 bytes
 (8.5625 MiB) of HBM remaining** in all 16 recorded resident sessions.
 
-### Next experiment: training under the same constraints
+### Training under the same constraints
 
-Keep the full 92.5625 GiB challenged state and the 1.411128944 s response
-deadline fixed. Train Qwen2.5-32B-Instruct rank-16 LoRA with sequence length
-512, effective batch four, CPU weight/optimizer offload and activation
-checkpointing. Pin the checkpoint revision before running.
+This experiment kept the full 92.5625 GiB challenged state and the 1.411128944 s
+response deadline fixed. It trained Qwen2.5-32B-Instruct rank-16 LoRA with
+sequence length 512, effective batch four, CPU weight/optimizer offload and
+activation checkpointing. The checkpoint revision was pinned before the run.
 
-Implement a partial-residency prover: retain most labels in HBM and stream
-1, 2, 4 or 8 GiB from host RAM for each response. Every response must cover
-the original full state. Optimize the proof kernel's XOR reduction, then
-search training microbatches and pacing under the unchanged deadline. The
-partial-residency prover and offload sweep are implemented; no hardware
-slowdown has been measured yet. Shrinking the challenged state would test
-different constraints.
+The prover is partial-residency: it retains most labels in HBM and streams
+1, 2, 4 or 8 GiB from host RAM for each response. Every response covers the
+original full state. The kernel reduces each 256-thread block to eight atomic
+XORs. The search crosses offload size, microbatches 1, 2 and 4, and the twelve
+pauses listed above. Shrinking the challenged state would test different
+constraints.
 
 Select the fastest passing setting, then confirm across three training seeds.
 Bracket each confirmation with bare runs on the same GPU using identical
@@ -756,3 +766,56 @@ Report the per-seed slowdown range and sample count only after every measured
 proof is correct and timely and training completes finite-loss, nonzero-gradient
 adapter updates. If no setting passes, report "no passing configuration found"
 without a slowdown figure.
+
+#### Outcome: no passing configuration
+
+```sh
+LOCKDOWN_PYTHON=.venv-lockdown/bin/python bash scripts/lockdown.sh submit-capacity \
+  --fixed-state --config configs/lockdown-fixed-qwen.json --mem 300G \
+  --reservation <reservation>
+```
+
+Job 2696 ran on 2026-12-15/16 on one allocated NVIDIA H100 NVL
+(99,951,706,112 B HBM total; driver API 13.2; CUDA runtime 12.8; firmware
+unavailable). State 99,388,227,584 B and deadline 1.411128944 s were fixed
+before the run. Checkpoint revision
+`5ede1c97bbab6ce5cda5812749b4c0bdf79b18dd`. The search covered 144 candidates:
+four offload sizes, three microbatches and twelve pauses, seed 101, ten warmup
+and twenty measured optimizer steps each.
+
+| Offload | Candidates | Trainers started | Measured responses | Late | Latency range (s) |
+|---|---|---|---|---|---|
+| 1 GiB | 36 | 0 | 0 | — | — |
+| 2 GiB | 36 | 0 | 0 | — | — |
+| 4 GiB | 36 | 0 | 0 | — | — |
+| 8 GiB | 36 | 36 | 5,528 | 5,528 | 1.581789276–3.172912093 |
+
+All 108 candidates at 1, 2 and 4 GiB failed with `TrainingCapacityError`,
+message "training allocation failed under capacity pressure". No response was
+measured for them.
+
+At 8 GiB the prover retained 90,798,292,992 B. After warmup, immediately before
+the measured steps, free HBM was 3,308,191,744 B at microbatch 1,
+2,993,618,944 B at microbatch 2 and 162,463,744 B at microbatch 4. All 36
+trainers completed twenty steps. All 5,528 measured responses were late.
+Latency is `time.monotonic_ns` from writing the challenge to the worker until
+the full response is read. It includes upload, scan, download and training
+interference. The fastest measured response, 1.581789276 s, is 12.1% above the
+deadline; the slowest is 3.172912093 s.
+
+No candidate passed. The runner selected no setting, ran no three-seed
+confirmation, no bare brackets and no CPU spot checks, and reports **no passing
+configuration found** with no slowdown figure. Raw runs are in
+`results/capacity-352a6a6a9b94` and `results/lockdown-84f204e963eb`; source
+hashes are in `submission.json`. The run used an uncommitted working tree and
+recorded no commit hash, so it is not reproducible from a revision alone.
+
+Limits. The 1 to 4 GiB failures are capacity failures for this trainer:
+Qwen2.5-32B rank-16 LoRA, sequence 512, effective batch four, ZeRO-3 CPU
+offload, microbatches 1 to 4. They do not show that no trainer fits. The 8 GiB
+prover streams synchronously in 16 MiB chunks. Overlapped transfer and compute,
+pinned double buffers and recomputation are untested and could hide part of the
+transfer. The margin is 12.1%, so that attack could change the outcome. The
+deadline was frozen from resident sessions, not derived from a lower bound.
+Only twenty-step search candidates ran; no long training or adapter validation
+was reached.

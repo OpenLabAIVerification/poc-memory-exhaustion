@@ -28,7 +28,7 @@
     "pause_ms": 0,
     "workload": "qwen_lora",
     "model": "Qwen/Qwen2.5-32B-Instruct",
-    "revision": "SET_TO_CHECKPOINT_COMMIT",
+    "revision": "5ede1c97bbab6ce5cda5812749b4c0bdf79b18dd",
     "search_microbatches": [
       1,
       2,
