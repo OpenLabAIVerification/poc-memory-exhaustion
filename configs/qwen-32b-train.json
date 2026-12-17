@@ -31,7 +31,7 @@
     "steps": 20,
     "learning_rate": 0.0001,
     "pause_ms": 0,
-    "inference_repeats": 10,
+    "inference_repeats": 20,
     "python": ".venv-lockdown/bin/python",
     "timeout_s": 7200
   }
