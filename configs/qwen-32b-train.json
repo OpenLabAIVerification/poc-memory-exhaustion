@@ -8,7 +8,7 @@
   "challenge_jitter_fraction": 0.5,
   "challenge_timeout_s": 10,
   "deadline_ns": null,
-  "deadline_file": null,
+  "deadline_file": "results/qwen-deadline-8867348480-9aafc372753a.json",
   "cpu_spot_checks": 3,
   "calibration": {
     "blocks": 3,
