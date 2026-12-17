@@ -390,10 +390,12 @@ Reproducibility is restricted to identical hardware, software and checkpoint.
 During the challenged run, a separate process issues fresh nonces with at most
 one outstanding response. Intervals are drawn from `challenge_interval_s`
 times a seeded jitter of ±`challenge_jitter_fraction` (1 s ± 50% by default).
-Missed slots are counted without catch-up bursts. Reference checks run after
-inference timing ends; all responses must validate and at least one must
-overlap inference. The 10 s worker timeout is a transport limit, not a
-residency deadline.
+Missed slots are counted without catch-up bursts. After inference timing ends,
+every response is replayed on the GPU and `cpu_spot_checks` randomly selected
+responses are also checked by the CPU reference. All responses must validate,
+the CPU checks must pass, and at least one response must overlap inference.
+The CPU reference scans the whole state per response, so it scales with state
+size. The 10 s worker timeout is a transport limit, not a residency deadline.
 
 `calibrate` runs inference with the resident prover, splits the challenge
 stream into consecutive thirds, discards warmup rounds per third, and freezes

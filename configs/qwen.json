@@ -9,6 +9,7 @@
   "challenge_timeout_s": 10,
   "deadline_ns": null,
   "deadline_file": null,
+  "cpu_spot_checks": 3,
   "calibration": {
     "blocks": 3,
     "warmup_rounds": 5,

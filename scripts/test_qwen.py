@@ -119,6 +119,10 @@ class ConfigTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             qwen.load_config(self.write({"model": "m", "challenge_jitter_fraction": 1}))
 
+    def test_spot_check_validation(self):
+        with self.assertRaises(ValueError):
+            qwen.load_config(self.write({"model": "m", "cpu_spot_checks": 0}))
+
     def test_calibration_validation(self):
         with self.assertRaises(ValueError):
             qwen.load_config(

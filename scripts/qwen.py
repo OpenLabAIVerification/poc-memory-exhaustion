@@ -32,6 +32,7 @@ DEFAULTS = {
     "challenge_jitter_fraction": 0.5,
     "deadline_ns": None,
     "deadline_file": None,
+    "cpu_spot_checks": 3,
     "calibration": {
         "blocks": 3,
         "warmup_rounds": 5,
@@ -146,6 +147,8 @@ def load_config(path=None):
         raise ValueError("jitter must be in [0, 1)")
     if config["deadline_ns"] is not None and config["deadline_ns"] <= 0:
         raise ValueError("deadline must be positive")
+    if not isinstance(config["cpu_spot_checks"], int) or config["cpu_spot_checks"] < 1:
+        raise ValueError("cpu_spot_checks must be a positive integer")
     for key in ["blocks", "warmup_rounds", "min_rounds_per_block", "repeats"]:
         if calibration[key] < 1:
             raise ValueError(f"calibration {key} must be positive")
@@ -399,7 +402,25 @@ def challenge_loop(gpu, run, config, rounds, finished, errors, deadline_ns):
         errors.append(str(exc))
 
 
-def reference_check(run, state, commitment, rounds):
+def reference_check(run, state, commitment, rounds, config):
+    """Replay every response on the GPU, then spot-check a sample on the CPU."""
+    replay = start(
+        ["target/h100-worker", str(state), commitment, "resident"],
+        run / "replay.log",
+    )
+    try:
+        if receive(replay, 300) != f"READY {state.stat().st_size} {commitment}":
+            raise RuntimeError("replay setup mismatch")
+        for r in rounds:
+            replay[0].stdin.write(f"{r['round']} {r['nonce']}\n")
+            replay[0].stdin.flush()
+            r["correct"] = receive(replay, 1800) == r["response"]
+        save(run / "challenges.json", rounds)
+    finally:
+        stop(replay)
+    sample = random.Random(config["seed"]).sample(
+        rounds, min(config["cpu_spot_checks"], len(rounds))
+    )
     ref = start(
         ["target/release/memory-poc", "gpu-cpu-worker", str(state)],
         run / "reference.log",
@@ -407,13 +428,14 @@ def reference_check(run, state, commitment, rounds):
     try:
         if receive(ref, 300) != f"READY {state.stat().st_size} {commitment}":
             raise RuntimeError("reference setup mismatch")
-        for r in rounds:
+        for r in sample:
             ref[0].stdin.write(f"{r['round']} {r['nonce']}\n")
             ref[0].stdin.flush()
-            r["correct"] = receive(ref, 1800) == r["response"]
+            r["cpu_correct"] = receive(ref, 1800) == r["response"]
             save(run / "challenges.json", rounds)
     finally:
         stop(ref)
+    return sample
 
 
 def run_inference(directory, gpu=None, config=None, rounds=None, deadline_ns=None):
@@ -494,10 +516,13 @@ def comparison_report(config, results, timings, rounds, state_bytes, total, memo
         prover_free = memory["challenged"]["free_bytes"] - state_bytes
     covered = coverage(state_bytes, total, prover_free)
     baseline_mean = sum(x["elapsed_ns"] for x in timings[:2]) / 2
+    cpu_checked = [r for r in rounds if "cpu_correct" in r]
     passed = (
         not differences
         and bool(overlap)
         and all(r["correct"] for r in rounds)
+        and bool(cpu_checked)
+        and all(r["cpu_correct"] for r in cpu_checked)
         and (deadline is None or late == 0)
     )
     return {
@@ -507,6 +532,8 @@ def comparison_report(config, results, timings, rounds, state_bytes, total, memo
         "overlapping_challenges": overlap,
         "challenge_correct": sum(r["correct"] for r in rounds),
         "challenge_count": len(rounds),
+        "cpu_spot_checks": len(cpu_checked),
+        "cpu_spot_correct": sum(r["cpu_correct"] for r in cpu_checked),
         "challenge_latency_ms": {
             "p50": p50(latencies) / 1e6,
             "p99": p99(latencies) / 1e6,
@@ -696,7 +723,7 @@ def main():
             raise RuntimeError(errors[0])
         timings.append(load(directory / "timing.json"))
         results.append(load(directory / "outputs.json"))
-        reference_check(directory, state, commitment, rounds)
+        reference_check(directory, state, commitment, rounds, config)
     finally:
         finished.set()
         if process.poll() is None:
@@ -767,7 +794,7 @@ def calibrate(run, config, manifest):
             raise RuntimeError("inference failed")
         if errors:
             raise RuntimeError(errors[0])
-        reference_check(directory, state, commitment, rounds)
+        reference_check(directory, state, commitment, rounds, config)
     finally:
         finished.set()
         if process.poll() is None:
