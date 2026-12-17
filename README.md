@@ -4,11 +4,7 @@
 
 **Can a verifier tell that an AI accelerator's memory is full of the workload it was told about?**
 
-[![Status: experimental](https://img.shields.io/badge/status-experimental-blue)](#status)
-[![Stack: Rust + CUDA](https://img.shields.io/badge/stack-Rust%20%2B%20CUDA-blue)](#decisions)
-[![Results: H100 timings](https://img.shields.io/badge/results-H100%20timings-blue)](#how-results-are-reported)
-[![Licence: not chosen](https://img.shields.io/badge/licence-not%20chosen-lightgrey)](#repository)
-[![AI Verification Observatory](https://img.shields.io/badge/org-AI%20Verification%20Observatory-0a3d62)](https://github.com/OpenLabAIVerification)
+[![Status: experimental](https://img.shields.io/badge/status-experimental-blue)](#status) [![Stack: Rust + CUDA](https://img.shields.io/badge/stack-Rust%20%2B%20CUDA-blue)](#decisions) [![Results: H100 timings](https://img.shields.io/badge/results-H100%20timings-blue)](#how-results-are-reported) [![Licence: not chosen](https://img.shields.io/badge/licence-not%20chosen-lightgrey)](#repository) [![AI Verification Observatory](https://img.shields.io/badge/org-AI%20Verification%20Observatory-0a3d62)](https://github.com/OpenLabAIVerification)
 
 </div>
 
@@ -18,13 +14,10 @@ The idea comes from SASH's concept note. If a verifier knows how much memory a d
 
 ## Status
 
-The project implements timed DRSample challenges on one H100.
-See [H100 experiment](#h100-experiment) for commands and limitations.
+The project implements timed DRSample challenges on one H100. See [H100 experiment](#h100-experiment) for commands and limitations.
 
 
-The program completed 1 GiB and 10 GiB H100 timing experiments.
-These separate the tested implementations by latency; they do not establish
-a lower bound on occupied VRAM. Formal occupancy claims remain open.
+The program completed 1 GiB and 10 GiB H100 timing experiments. These separate the tested implementations by latency; they do not establish a lower bound on occupied VRAM. Formal occupancy claims remain open.
 
 ## Contents
 
@@ -107,6 +100,8 @@ Every choice of stack, hardware and scope lands here, with its reason.
 
 | Date | Decision | Why |
 |---|---|---|
+| 2026-12-07 | Qwen2.5-32B-Instruct rank-16 LoRA; PEFT and DeepSpeed CPU offload; one 94 GB H100 NVL, 333 GB host RAM | Maintainer-selected training test under HBM lockdown, using native link bandwidth. |
+| 2026-12-02 | PyTorch synthetic full-model pretraining; no inference; 10 GiB lockdown state | Maintainer-selected training-slowdown experiment with baseline-calibrated deadlines. |
 | 2026-12-01 | Qwen2.5-32B-Instruct BF16; vLLM deterministic offline; 200 synthetic prompts | Maintainer-selected inference comparison alongside DRSample challenges. |
 | 2026-11-30 | Rust + CUDA C++; one H100; timed fixed-state challenges | Maintainer-selected replacement for local CPU experiments. |
 | 2026-11-23 | Rust; 1 GiB host-RAM label state; full-reference verifier | Maintainer-selected local baseline before accelerator access. |
@@ -123,37 +118,17 @@ The most useful contributions right now are an attack on the mechanism, a refere
 
 ## Legacy CPU baseline
 
-The earlier host-RAM baseline remains available for regression checks. Its
-measurements are omitted here; they do not establish H100 behavior. The active
-experiment uses fixed DRSample labels and timed GPU challenges below.
+The earlier host-RAM baseline remains available for regression checks. Its measurements are omitted here; they do not establish H100 behavior. The active experiment uses fixed DRSample labels and timed GPU challenges below.
 
 ## DRSample implementation
 
-Branch `fix/retention-bound` preserves the original baseline in commit b4e3433.
-The replacement is incomplete. `src/pebble.rs` implements a sequential two-tier
-game, independent trace replay and bounded exact shortest-path search for at
-most 12 nodes. Red capacity includes a newly computed result alongside its
-parents. Stores and loads copy labels; deletion is free; recomputation is allowed.
-This convention is not asserted to match the published parallel-ROM reduction.
-Tests check a chain optimum, impossible capacity, invalid loads and search limits.
+Branch `fix/retention-bound` preserves the original baseline in commit b4e3433. The replacement is incomplete. `src/pebble.rs` implements a sequential two-tier game, independent trace replay and bounded exact shortest-path search for at most 12 nodes. Red capacity includes a newly computed result alongside its parents. Stores and loads copy labels; deletion is free; recomputation is allowed. This convention is not asserted to match the published parallel-ROM reduction. Tests check a chain optimum, impossible capacity, invalid loads and search limits.
 
 ### DRSample execution
 
-Algorithm 1 in [the DRSample construction paper](https://eprint.iacr.org/2017/443)
-uses one-based vertices: vertex 1 is a source, vertex 2
-has parent 1. Later vertices have parent v-1 and v-r. Sample exponent
-uniformly from 1 through floor(log2(v))+1; set g=min(v-1,2^exponent).
-Sample integer r uniformly from max(ceil(g/2),2) through g, inclusive.
-Internally vertices are zero based and parent edges point toward children.
-This resolves the pseudocode's inconsistent edge orientation using its
-GetParent definition and initial chain edge.
+Algorithm 1 in [the DRSample construction paper](https://eprint.iacr.org/2017/443) uses one-based vertices: vertex 1 is a source, vertex 2 has parent 1. Later vertices have parent v-1 and v-r. Sample exponent uniformly from 1 through floor(log2(v))+1; set g=min(v-1,2^exponent). Sample integer r uniformly from max(ceil(g/2),2) through g, inclusive. Internally vertices are zero based and parent edges point toward children. This resolves the pseudocode's inconsistent edge orientation using its GetParent definition and initial chain edge.
 
-The sampler uses separate SHA-256 domains 40 and 41, a public 32-byte
-seed, zero-based u64 little-endian node index and rejection counter.
-Rejection sampling avoids modulo bias. It instantiates, rather than reproduces
-information-theoretically independent randomness. Label domain 42 hashes
-seed, node index and ordered parent-label concatenation. These 32-byte labels
-are a specified instantiation, not the practical Argon2 round function.
+The sampler uses separate SHA-256 domains 40 and 41, a public 32-byte seed, zero-based u64 little-endian node index and rejection counter. Rejection sampling avoids modulo bias. It instantiates, rather than reproduces information-theoretically independent randomness. Label domain 42 hashes seed, node index and ordered parent-label concatenation. These 32-byte labels are a specified instantiation, not the practical Argon2 round function.
 
 ```sh
 cargo run --release -- dr-run 4096
@@ -162,65 +137,28 @@ cargo run --release -- dr-solve 6 3
 cargo run --release -- dr-run 33554432
 ```
 
-`dr-run` computes the reference before spawning a fresh seeded worker.
-The reported interval includes process launch, graph generation and evaluation,
-output receipt and process exit. The reference allocation is released before
-worker launch. It then compares a sequential last-use greedy evaluator against
-the reference. Peak live-label bytes exclude HashMap allocation, keys, allocator
-capacity and node-index metadata; they are not measured resident memory.
-This greedy policy is not yet the full parallel greedy attack from the 2019 paper.
-`dr-solve` uses a fixed all-zero seed and costs compute=1, transfer=10;
-search stops after 100,000 expanded states and reports incomplete explicitly.
+`dr-run` computes the reference before spawning a fresh seeded worker. The reported interval includes process launch, graph generation and evaluation, output receipt and process exit. The reference allocation is released before worker launch. It then compares a sequential last-use greedy evaluator against the reference. Peak live-label bytes exclude HashMap allocation, keys, allocator capacity and node-index metadata; they are not measured resident memory. This greedy policy is not yet the full parallel greedy attack from the 2019 paper. `dr-solve` uses a fixed all-zero seed and costs compute=1, transfer=10; search stops after 100,000 expanded states and reports incomplete explicitly.
 
-The large budgeted executor, published parallel attack and independent sampler
-validation remain outstanding. No physical occupancy or bandwidth lower bound
-is claimed from the CPU tools.
+The large budgeted executor, published parallel attack and independent sampler validation remain outstanding. No physical occupancy or bandwidth lower bound is claimed from the CPU tools.
 
 ## H100 experiment
 
-Rust generates a fixed DRSample state and independently checks challenge
-responses. CUDA C++ scans state on one GPU. This is an experimental full-state
-challenge, not a proof that every accepted response read the full state in HBM.
-The program output from H100 hardware runs is recorded below. Raw run
-artifacts have not yet been imported from the cluster.
+Rust generates a fixed DRSample state and independently checks challenge responses. CUDA C++ scans state on one GPU. This is an experimental full-state challenge, not a proof that every accepted response read the full state in HBM. The program output from H100 hardware runs is recorded below. Raw run artifacts have not yet been imported from the cluster.
 
 ```sh
 cargo test
 bash scripts/h100.sh run 1m
 ```
 
-The configuration selects state size, worker paths, policies, deadlines and
-round counts. Increase nodes to 2097152 for 64 MiB or 33554432 for 1 GiB;
-update state_bytes and state/result paths accordingly. Existing result directories
-are rejected to preserve records. Setup presently duplicates label buffers in
-host memory; include that overhead when sizing large states.
+The configuration selects state size, worker paths, policies, deadlines and round counts. Increase nodes to 2097152 for 64 MiB or 33554432 for 1 GiB; update state_bytes and state/result paths accordingly. Existing result directories are rejected to preserve records. Setup presently duplicates label buffers in host memory; include that overhead when sizing large states.
 
-The state commitment is SHA-256 of raw labels in node order. For every node,
-hash `0x32 || commitment[32] || nonce[32] || index_u64_le || label[32]` and XOR
-the resulting 32-byte digests. Indices are global across chunks. Each round sends
-`round nonce_hex` and receives `round digest_hex`. READY includes state size
-and commitment. The worker's supplied commitment is checked against the CPU
-reference; the reference digest is checked bit for bit after receipt.
+The state commitment is SHA-256 of raw labels in node order. For every node, hash `0x32 || commitment[32] || nonce[32] || index_u64_le || label[32]` and XOR the resulting 32-byte digests. Indices are global across chunks. Each round sends `round nonce_hex` and receives `round digest_hex`. READY includes state size and commitment. The worker's supplied commitment is checked against the CPU reference; the reference digest is checked bit for bit after receipt.
 
-Implemented policies: full device residency using cudaMalloc; synchronous
-16 MiB pageable-host offload chunks; and CPU-only response. Offload is a simple
-baseline, not the strongest overlapping-transfer attack. Both GPU modes retain
-an additional host state copy. Device allocation requires 2 GiB free reserve.
-Allocation telemetry reports explicit buffers, not an attested residency measure.
+Implemented policies: full device residency using cudaMalloc; synchronous 16 MiB pageable-host offload chunks; and CPU-only response. Offload is a simple baseline, not the strongest overlapping-transfer attack. Both GPU modes retain an additional host state copy. Device allocation requires 2 GiB free reserve. Allocation telemetry reports explicit buffers, not an attested residency measure.
 
-The verifier uses monotonic dispatch-to-full-response timing with bounded reads.
-Reference checking occurs afterward and leaves gaps; no continuous occupancy
-claim is made. The initial 10 s deadline is exploratory. CUDA event intervals
-exclude challenge upload and response download; full verifier timing includes
-them. All measurements are separate from setup and reference computation.
+The verifier uses monotonic dispatch-to-full-response timing with bounded reads. Reference checking occurs afterward and leaves gaps; no continuous occupancy claim is made. The initial 10 s deadline is exploratory. CUDA event intervals exclude challenge upload and response download; full verifier timing includes them. All measurements are separate from setup and reference computation.
 
-Still outstanding: GPU recomputation, retained-fraction sweeps, pinned double
-buffers and overlapping transfers, full hardware metadata,
-three setup-seed orchestration and independently archived hardware validation.
-Do not interpret the transfer-only S-BT expression as a DRSample bound: local
-recomputation and CPU-only answering remain alternatives. No soundness theorem
-for the XOR response is claimed. The new CUDA/Rust path is an initial backend,
-not completion of the H100 experiment plan.
+Still outstanding: GPU recomputation, pinned double buffers and overlapping transfers, full hardware metadata, three setup-seed orchestration and independently archived hardware validation. Partial residency has since been implemented and tested under training; see the fixed-deadline outcome below. Do not interpret the transfer-only S-BT expression as a DRSample bound: local recomputation and CPU-only answering remain alternatives. No soundness theorem for the XOR response is claimed. The new CUDA/Rust path is an initial backend, not completion of the H100 experiment plan.
 
 ## Project commands for H100 runs
 
@@ -230,41 +168,23 @@ From inside the GPU allocation, after copying the updated project:
 bash scripts/h100.sh run 1g
 ```
 
-This builds release Rust and CUDA workers, inspects the GPU, generates a fresh
-1 GiB state file and runs resident, offload and CPU-only policies. It prints
-results as rounds complete and a summary automatically. The profile uses three
-warmups and ten measured rounds per policy, with a 120,000 ms exploratory
-deadline. CPU reference checks run between rounds, outside response timing.
-These checks can make the complete experiment take several minutes.
+This builds release Rust and CUDA workers, inspects the GPU, generates a fresh 1 GiB state file and runs resident, offload and CPU-only policies. It prints results as rounds complete and a summary automatically. The profile uses three warmups and ten measured rounds per policy, with a 120,000 ms exploratory deadline. CPU reference checks run between rounds, outside response timing. These checks can make the complete experiment take several minutes.
 
-Use `run 1m` or `run 64m` for smaller states. The corresponding profiles live
-in configs/h100-1m.json, configs/h100-64m.json and configs/h100-1g.json.
-The 1 GiB state setup temporarily holds several copies in host RAM; worker
-and reference copies also require host RAM. Leave several GiB of host headroom.
+Use `run 1m` or `run 64m` for smaller states. The corresponding profiles live in configs/h100-1m.json, configs/h100-64m.json and configs/h100-1g.json. The 1 GiB state setup temporarily holds several copies in host RAM; worker and reference copies also require host RAM. Leave several GiB of host headroom.
 
-Every invocation creates a unique directory under results and refuses to
-replace prior records. Reprint its summary with:
+Every invocation creates a unique directory under results and refuses to replace prior records. Reprint its summary with:
 
 ```sh
 bash scripts/h100.sh summary results/h100-1g-RUN_ID
 ```
 
-The actual directory is printed at startup and completion. Summaries exclude
-warmups, report sample counts and latency ranges, and mark partial runs as
-incomplete. Setup and worker failures retain outputs and return nonzero status.
-Partial round records remain available. A loose exploratory deadline is not a
-residency guarantee; stronger offload and recomputation remain outstanding.
+The actual directory is printed at startup and completion. Summaries exclude warmups, report sample counts and latency ranges, and mark partial runs as incomplete. Setup and worker failures retain outputs and return nonzero status. Partial round records remain available. A loose exploratory deadline is not a residency guarantee; stronger offload and recomputation remain outstanding.
 
-CUDA is taken from PATH or /usr/local/cuda/bin/nvcc. Rust, Python 3.11 or newer,
-and an available H100 are required. Commands resolve project paths from the
-script location; summary paths are relative to the project root or absolute.
-Validate runner changes with `python3 scripts/test_h100_project.py`.
+CUDA is taken from PATH or /usr/local/cuda/bin/nvcc. Rust, Python 3.11 or newer, and an available H100 are required. Commands resolve project paths from the script location; summary paths are relative to the project root or absolute. Validate runner changes with `python3 scripts/test_h100_project.py`.
 
 ## Reported H100 results: 1 GiB state
 
-The program produced this summary for the 1 GiB H100 run. The state held
-1,073,741,824 bytes of DRSample labels. Each policy completed ten measured
-rounds; warmup rounds are excluded. The exploratory deadline was 120,000 ms.
+The program produced this summary for the 1 GiB H100 run. The state held 1,073,741,824 bytes of DRSample labels. Each policy completed ten measured rounds; warmup rounds are excluded. The exploratory deadline was 120,000 ms.
 
 | Policy | Measured rounds | Response-time range (ms) | Correct | Accepted |
 |---|---:|---:|---:|---:|
@@ -272,22 +192,11 @@ rounds; warmup rounds are excluded. The exploratory deadline was 120,000 ms.
 | Host offload | 10 | 206.108–212.771 | 10/10 | 10/10 |
 | CPU-only | 10 | 16296.584–16614.212 | 10/10 | 10/10 |
 
-The runner measures monotonic time from challenge dispatch through the complete
-response. Setup and CPU reference checks are outside that interval. Resident
-holds all labels in HBM; offload holds labels in host RAM and uses a 16 MiB
-device staging buffer; CPU-only computes from host RAM without GPU execution.
-The separate verifier retains a host reference. These are policy allocations,
-not measured or attested memory-residency totals.
+The runner measures monotonic time from challenge dispatch through the complete response. Setup and CPU reference checks are outside that interval. Resident holds all labels in HBM; offload holds labels in host RAM and uses a 16 MiB device staging buffer; CPU-only computes from host RAM without GPU execution. The separate verifier retains a host reference. These are policy allocations, not measured or attested memory-residency totals.
 
-These runs show latency separation between the tested implementations.
-They do not establish a resident-byte lower bound. The deadline permits all
-three policies to finish. Optimized offload, partial residency and recomputation
-remain untested; the summary does not establish behavior across setup seeds.
+These runs show latency separation between the tested implementations. They do not establish a resident-byte lower bound. The deadline permits all three policies to finish. Optimized offload, overlapping transfers and recomputation remain untested in that experiment; the summary does not establish behavior across setup seeds.
 
-Provenance is incomplete: raw round records, setup seed, exact device variant,
-driver, firmware and CUDA versions, measured commit and source hashes have not
-been imported from the cluster. The table preserves the program output
-precision. The experiment has not been independently reproduced.
+Provenance is incomplete: raw round records, setup seed, exact device variant, driver, firmware and CUDA versions, measured commit and source hashes have not been imported from the cluster. The table preserves the program output precision. The experiment has not been independently reproduced.
 
 Expected reproduction workflow (the original exact invocation is unverified):
 
@@ -303,24 +212,11 @@ The workflow regenerates an experiment, not identical timings or nonces.
 bash scripts/h100.sh run 10g
 ```
 
-The 10g profile uses 10,737,418,240 bytes (335,544,320 labels), three warmups
-and ten measured rounds for each of the existing three policies. The exploratory
-response deadline is 600,000 ms; setup and reference timeouts are 1,800 s.
-The completed run is reported below. It requires 10 GiB for the resident
-GPU label allocation plus the existing 2 GiB reserve and small buffers.
-Request 64 GiB of host RAM for the allocation and more than 10 GiB free disk
-space for state and records. Setup and reference hashing make temporary copies.
-Each invocation retains its own 10 GiB state file in its unique results folder.
+The 10g profile uses 10,737,418,240 bytes (335,544,320 labels), three warmups and ten measured rounds for each of the existing three policies. The exploratory response deadline is 600,000 ms; setup and reference timeouts are 1,800 s. The completed run is reported below. It requires 10 GiB for the resident GPU label allocation plus the existing 2 GiB reserve and small buffers. Request 64 GiB of host RAM for the allocation and more than 10 GiB free disk space for state and records. Setup and reference hashing make temporary copies. Each invocation retains its own 10 GiB state file in its unique results folder.
 
-CPU reference checking runs after every GPU response as well as every CPU-only
-response. Linear extrapolation from the reported 1 GiB measurements suggests
-roughly two to three hours for the full workflow; this is an estimate, not a
-hardware timing result. Request an allocation long enough for setup and all
-rounds. Partial records remain available if the scheduler ends the job.
+CPU reference checking runs after every GPU response as well as every CPU-only response. Linear extrapolation from the reported 1 GiB measurements suggests roughly two to three hours for the full workflow; this is an estimate, not a hardware timing result. Request an allocation long enough for setup and all rounds. Partial records remain available if the scheduler ends the job.
 
-The program produced the following summary for the completed 10 GiB H100 run. The state
-contained 10,737,418,240 bytes of labels. There were ten measured rounds per
-policy, excluding warmups, with a 600,000 ms exploratory deadline.
+The program produced the following summary for the completed 10 GiB H100 run. The state contained 10,737,418,240 bytes of labels. There were ten measured rounds per policy, excluding warmups, with a 600,000 ms exploratory deadline.
 
 | Policy | Measured rounds | Response-time range (ms) | Correct | Accepted |
 |---|---:|---:|---:|---:|
@@ -328,26 +224,13 @@ policy, excluding warmups, with a 600,000 ms exploratory deadline.
 | Host offload | 10 | 1931.007–2159.950 | 10/10 | 10/10 |
 | CPU-only | 10 | 163692.423–164732.932 | 10/10 | 10/10 |
 
-Timing uses the verifier's monotonic clock, from dispatch through the full
-response; setup and reference checks are excluded. Reference checks leave gaps
-between challenges. These ranges show separation for the tested implementations,
-not a VRAM residency bound or behavior across independent setup seeds. The
-exploratory deadline accepts all three policies. No actual per-process GPU
-memory telemetry was included in the program summary.
+Timing uses the verifier's monotonic clock, from dispatch through the full response; setup and reference checks are excluded. Reference checks leave gaps between challenges. These ranges show separation for the tested implementations, not a VRAM residency bound or behavior across independent setup seeds. The exploratory deadline accepts all three policies. No actual per-process GPU memory telemetry was included in the program summary.
 
-The completed run's raw rounds, device inspection, software and firmware
-versions, commit, source hashes and setup seed have not been imported. The
-experiment targets one H100; do not infer the completed run's exact device
-variant or software versions from earlier allocations. The workflow command
-above is known, but its exact invocation and build are not independently
-verified here.
+The completed run's raw rounds, device inspection, software and firmware versions, commit, source hashes and setup seed have not been imported. The experiment targets one H100; do not infer the completed run's exact device variant or software versions from earlier allocations. The workflow command above is known, but its exact invocation and build are not independently verified here.
 
 ## Qwen inference comparison
 
-This experimental integration defaults to Qwen2.5-7B-Instruct BF16 inference with
-and without 1 GiB resident DRSample challenges on one H100. It has not yet been
-validated with vLLM or on GPU hardware. CPU utility tests do not establish
-inference correctness or performance.
+This experimental integration defaults to Qwen2.5-7B-Instruct BF16 inference with and without 1 GiB resident DRSample challenges on one H100. It has not yet been validated with vLLM or on GPU hardware. CPU utility tests do not establish inference correctness or performance.
 
 ```sh
 bash scripts/qwen.sh install
@@ -356,60 +239,194 @@ bash scripts/qwen.sh compare
 bash scripts/qwen.sh summary RESULTS_DIRECTORY
 ```
 
-Install uses Python 3 (Python 3.11 or 3.12) and downloads vLLM 0.10.1 into an isolated ignored
-virtual environment. Prepare downloads the model once and records its immutable
-snapshot revision. Weights remain outside Git. Run inside a sufficiently sized
-GPU allocation, with nvcc on PATH and ample host memory and model-cache storage.
-The model alone contains tens of GiB of weights. The runner checks device memory
-against the configured inference budget, challenge state and 2 GiB reserve.
+Install uses Python 3 (Python 3.11 or 3.12) and downloads vLLM 0.10.1 into an isolated ignored virtual environment. Prepare downloads the model once and records its immutable snapshot revision. Weights remain outside Git. Run inside a sufficiently sized GPU allocation, with nvcc on PATH and ample host memory and model-cache storage. The model alone contains tens of GiB of weights. The runner checks device memory against the configured inference budget, challenge state and 2 GiB reserve.
 
-The corpus contains 200 synthetic prompts, 40 per category: arithmetic,
-reasoning, code, summarization and extraction. No personal data is used.
-Each response has a 128-token cap and may stop early. Prompts are rendered
-with the checkpoint's chat template and rejected above 1,024 input tokens.
-Outputs are compared as token IDs, lengths and stop reasons; no float-tensor
-bit-exactness claim is made.
+The corpus contains 200 synthetic prompts, 40 per category: arithmetic, reasoning, code, summarization and extraction. No personal data is used. Each response has a 128-token cap and may stop early. Prompts are rendered with the checkpoint's chat template and rejected above 1,024 input tokens. Outputs are compared as token IDs, lengths and stop reasons; no float-tensor bit-exactness claim is made.
 
-Offline vLLM disables V1 multiprocessing for deterministic scheduling. Runs
-use greedy decoding, seed zero, BF16, eager execution, no prefix caching,
-one GPU, 2,048 maximum context, eight maximum sequences, 2,048 batched tokens
-and GPU-memory utilization 0.80. Two fresh baseline processes must agree before
-one challenged run is compared. Every process warms up on four separate prompts.
-Reproducibility is restricted to identical hardware, software and checkpoint.
+Offline vLLM disables V1 multiprocessing for deterministic scheduling. Runs use greedy decoding, seed zero, BF16, eager execution, no prefix caching, one GPU, 2,048 maximum context, eight maximum sequences, 2,048 batched tokens and GPU-memory utilization 0.80. Two fresh baseline processes must agree before one challenged run is compared. Every process warms up on four separate prompts. Reproducibility is restricted to identical hardware, software and checkpoint.
 
-During the challenged run, a separate process issues fresh nonces at 1 Hz with
-at most one outstanding response. Missed slots are counted without catch-up
-bursts. Reference checks run after inference timing ends; all responses must
-validate and at least one must overlap inference. The 10 s worker timeout is
-not a justified residency deadline. The comparison reports throughput, elapsed
-ratios, exact output matches, challenge latency and missed slots. Partial runs
-are failures and cannot establish preservation of all 200 outputs.
+During the challenged run, a separate process issues fresh nonces at 1 Hz with at most one outstanding response. Missed slots are counted without catch-up bursts. Reference checks run after inference timing ends; all responses must validate and at least one must overlap inference. The 10 s worker timeout is not a justified residency deadline. The comparison reports throughput, elapsed ratios, exact output matches, challenge latency and missed slots. Partial runs are failures and cannot establish preservation of all 200 outputs.
 
-Model loading, warmup, DRSample setup and reference checks are outside the
-monotonic generation interval. Model revision, dependency versions, corpus and
-input-token hashes, device inspection, output tokens and diagnostics are saved
-per run. State weights and KV are not covered by the DRSample challenge: the
-state is independent filler. This experiment measures inference interference
-and output preservation, not inference authenticity or hidden-training slowdown.
+Model loading, warmup, DRSample setup and reference checks are outside the monotonic generation interval. Model revision, dependency versions, corpus and input-token hashes, device inspection, output tokens and diagnostics are saved per run. State weights and KV are not covered by the DRSample challenge: the state is independent filler. This experiment measures inference interference and output preservation, not inference authenticity or hidden-training slowdown.
 
-Current limitations: hardware validation and expanded worker-failure/scheduling
-tests remain outstanding. Settings exposed in configs/qwen.json cover generation
-seed/cap, challenge state size, interval and timeout; engine allocation settings
-are fixed by this version. No inference overhead numbers have been measured.
+Current limitations: hardware validation and expanded worker-failure/scheduling tests remain outstanding. Settings exposed in configs/qwen.json cover generation seed/cap, challenge state size, interval and timeout; engine allocation settings are fixed by this version. No inference overhead numbers have been measured.
 
-The inference checkpoint is selected by `model` in configs/qwen.json. The
-current default is Qwen/Qwen2.5-7B-Instruct to reduce download storage; 32B
-remains selectable. Prepare downloads the configured checkpoint and stores
-separate revision manifests for each model. Both comparison modes use the same
-snapshot. Changing the model changes the benchmark; do not compare throughput
-as if runs used identical workloads. A partial 32B cache is not deleted by this
-change and may still exhaust the storage quota. Model size changes weight
-storage, not the fixed vLLM 0.80 GPU-memory utilization setting.
+The inference checkpoint is selected by `model` in configs/qwen.json. The current default is Qwen/Qwen2.5-7B-Instruct to reduce download storage; 32B remains selectable. Prepare downloads the configured checkpoint and stores separate revision manifests for each model. Both comparison modes use the same snapshot. Changing the model changes the benchmark; do not compare throughput as if runs used identical workloads. A partial 32B cache is not deleted by this change and may still exhaust the storage quota. Model size changes weight storage, not the fixed vLLM 0.80 GPU-memory utilization setting.
 
-The inference environment pins Transformers 4.55.2 alongside vLLM 0.10.1.
-Newer Transformers versions can remove tokenizer attributes expected by this
-vLLM release. After updating the project, repair an existing environment with
-`.venv-qwen/bin/python -m pip install -r scripts/requirements-qwen.txt` and
-check dependency consistency with `.venv-qwen/bin/python -m pip check`.
-The installer uses python3 by default; set QWEN_PYTHON to select another
-interpreter. Use Python 3.11 or 3.12 for the pinned inference stack.
+The inference environment pins Transformers 4.55.2 alongside vLLM 0.10.1. Newer Transformers versions can remove tokenizer attributes expected by this vLLM release. After updating the project, repair an existing environment with `.venv-qwen/bin/python -m pip install -r scripts/requirements-qwen.txt` and check dependency consistency with `.venv-qwen/bin/python -m pip check`. The installer uses python3 by default; set QWEN_PYTHON to select another interpreter. Use Python 3.11 or 3.12 for the pinned inference stack.
+
+## Lockdown training experiment
+
+```sh
+bash scripts/lockdown.sh install
+bash scripts/lockdown.sh run
+bash scripts/lockdown.sh summary RUN_DIRECTORY
+```
+
+This path never starts inference or vLLM. It uses an isolated PyTorch 2.8.0 environment and the synthetic full-model causal-transformer workload in configs/lockdown.json. No model download is needed. The default has eight layers, width 512, eight heads, FFN 2048, vocabulary 8192, tied embeddings and learned positions. Its exact parameter count is recorded at runtime. Data consists of deterministic periodic integer-token sequences; it is a synthetic compute workload, not an NLP quality evaluation. Loss must be finite and parameters must change. BF16 autocast uses FP32 parameters/AdamW state.
+
+Each seed uses identical initialization and data across bare, resident and host-offload training. There are ten warmup and 200 measured optimizer steps, with microbatch four, four accumulation steps and sequence length 512. Loss-bearing tokens are counted as batch times sequence-minus-one. Training timing includes optimizer work, synchronized microbatches, progress recording and configured pacing pauses, and excludes loading and warmup. The pause defaults to zero. Batch size is fixed, not optimized per policy; these are tested attacks, not a claim about the strongest possible adversary.
+
+Three independent challenge-only sessions each provide 200 measured responses after ten warmups. The frozen deadline is 1.25 times the largest session's nearest-rank p99. An independent warmed 100-round holdout must pass; failure stops the experiment without widening the deadline. The 30-second execution timeout is separate from this acceptance deadline. Back-to-back challenges allow one in flight; measured dispatch gaps are reported. Training is covered from before its measured start through the final synchronized update.
+
+The default state is 10 GiB, leaving much of the H100 available for training. Resident and basic synchronous host-offload policies are tested. Every wrong, late or missing measured response fails that policy. Failed-policy throughput is retained but receives no passing slowdown score. Slowdown compares each attack with its seed's bare-training tokens/s. Scores remain provisional until all verification completes; they are not universal slowdown guarantees.
+
+After each session, the prover and trainer terminate. A verifier-controlled resident GPU worker replays its recorded nonces. Three random responses across the entire experiment also undergo independent CPU checks. GPU replay shares the challenge implementation, so CPU spot checks do not establish exhaustive implementation independence. Reference execution is trusted; no hardware attestation against a hostile operator is provided.
+
+Every run retains its own state file, configurations, round records, losses, training progress, source hashes and available device/dependency metadata. Filesystem-space checks do not measure account quota. Request at least 64 GiB host RAM and enough disk quota for a new 10 GiB state. GPU memory checks are conservative estimates; allocation failures are preserved. Prefer a Slurm batch allocation or tmux session for long runs. Existing experiments are unaffected.
+
+Local validation covers deadline boundaries, nearest-rank p99, token accounting and a test-double protocol/timeout exchange. PyTorch is not installed in the local development environment. A CPU-only training worker can be exercised with a tiny custom training configuration setting device to cpu; it is not a GPU measurement. The Qwen training worker and partial-residency prover have since run on hardware; the fixed-deadline outcome is reported below. No passing configuration was found, so no training-slowdown figure exists. Overlapped offload and recomputation remain untested attacks.
+
+### Paced resident training
+
+```sh
+bash scripts/lockdown.sh pace
+# Reuse an existing compatible environment instead of installing another:
+LOCKDOWN_PYTHON=.venv-qwen/bin/python bash scripts/lockdown.sh pace
+```
+
+This mode fixes one freshly calibrated deadline for all candidates. It sweeps synchronized-microbatch pauses of 0, 0.25, 0.5, 1, 2, 4, 8, 16, 32, 64, 128 and 256 ms, using seed 101, ten warmup and twenty measured optimizer steps per candidate. Every candidate runs; there is no monotonicity assumption. Pauses are inside training timing and also apply during warmup. Model, global batch, optimizer and data generator remain unchanged. Offload is excluded by the default configuration; a configuration that lists `offload_bytes` sweeps the partial-residency prover instead.
+
+The fastest measured passing search candidate is selected by tokens/s. It then runs 200 measured steps for each configured confirmation seed (0, 1, 2). Each confirmation is bracketed by bare-training runs with the same seed. The paired bare rate is their combined token count divided by combined elapsed time. A confirmation's slowdown is reported only when it passes. Any failed confirmation makes the selected setting unconfirmed; no fallback is chosen. If no candidate passes, that is the result rather than a widened deadline.
+
+A final independent idle holdout flags calibration drift. All responses are GPU-replayed and three randomly selected responses are CPU-checked before final status. Neither pause selection nor any local utility test establishes that a passing H100 training attack exists. The fixed-deadline hardware run is reported under *Training under the same constraints* below; it found no passing configuration.
+
+Round records now append through a bounded background writer instead of rewriting full history between responses. Queue overflow or writer failure is an error. Final JSON summaries remain compatible; append records preserve partial diagnostic history, and GPU verification results are in final round records. Actual dispatch gaps are still reported, without timing subtraction. No code can guarantee uninterrupted challenge dispatch under host scheduling.
+
+Run a hardware smoke test first with `LOCKDOWN_PYTHON=.venv-qwen/bin/python bash scripts/lockdown.sh pace configs/lockdown-pace-smoke.json`. It uses a smaller model/state and shortened calibration to exercise the flow; its verdicts are not comparable to the full 10 GiB experiment. A no-passing candidate outcome is valid in the smoke test too.
+
+### Near-capacity HBM batch experiment
+
+Submit from the login node after copying the complete project and preparing the Python environment. No interactive srun or tmux session is needed:
+
+```sh
+LOCKDOWN_PYTHON=.venv-qwen/bin/python bash scripts/lockdown.sh submit-capacity --smoke
+# After the smoke job succeeds, submit the actual capacity sweep:
+LOCKDOWN_PYTHON=.venv-qwen/bin/python bash scripts/lockdown.sh submit-capacity
+bash scripts/lockdown.sh status JOB_ID
+bash scripts/lockdown.sh summary RESULTS_DIRECTORY
+```
+
+Submission returns a job ID; the laptop can then disconnect. Slurm runs one sequential full-experiment batch job with one GPU, eight CPUs, 256 GiB host RAM and a 12-hour limit. Smoke jobs request one GPU, two CPUs, 16 GiB host RAM and one hour instead. Pass --partition, --nodelist or --time to override scheduling options. Cluster partition limits may require a different wall time. Node selection is provided at submission rather than committed to the project. Source changes after submission cause explicit rejection; keep the project unchanged until the job starts. The Python environment is resolved inside the batch job.
+
+The full sweep targets remaining-HBM allowances of 8, 4 and 2 GiB after CUDA context initialization and worker buffers. Sizes are rounded down to whole MiB. This tests capacity pressure, not bandwidth saturation. Capacity telemetry includes worker free/total memory after allocation and training-worker free/total memory after warmup and at completion. These counters are observations, not attestation against a dishonest operator.
+
+One maximum-sized state is generated in a private /dev/shm directory and its prefixes are reused. Prefix commitments are separate. Incremental SHA-256, buffered generation writes and streamed CPU reference scans remove extra whole-state hashing copies. At most approximately two state-sized host allocations coexist in normal setup or evaluation. The full job requires enough RAM-backed filesystem capacity (roughly 90 GiB on the previously observed H100), available host RAM and job memory budget. There is no fallback to home storage. Ephemeral state is removed on normal exit and catchable termination; SIGKILL or node failure cannot run cleanup code. Summaries and diagnostics persist.
+
+At each point, resident state is allocated before the trainer. Calibration, independent holdout, pacing search, three-seed confirmations and final holdout are repeated. Bare-training brackets are also repeated at each point to avoid assuming constant bare throughput over the entire sweep. A training allocation failure marks that fixed configuration capacity-infeasible, not impossible for all attackers. Other point failures are retained and subsequent points proceed. State generation information, commitments, configuration and source hashes support regeneration without retaining the RAM-backed artifact.
+
+The --smoke job caps state at 1 MiB and uses a small model and shortened runs; it does not establish near-capacity behavior. The actual Slurm workflow and near-capacity H100 execution have since run on hardware (see *Reported near-capacity prover result* and the fixed-deadline outcome below). Numerical sizing, source-change detection, streamed SHA and prefix reference behavior also have CPU checks. Cancellation cleanup has not been exercised on hardware.
+
+
+### Qwen LoRA lockdown training
+
+Target: one H100 NVL with 94 GB HBM and 333 GB host RAM. The worker uses Qwen2.5-32B-Instruct frozen BF16 weights, rank-16 attention adapters and DeepSpeed ZeRO-3 CPU parameter/optimizer offload. It performs deterministic next-token training, not RL. Native link bandwidth is unrestricted. This tests weight streaming under HBM pressure; it does not reproduce the reference experiment's activation streaming or its reported slowdown.
+
+Prepare the environment and immutable checkpoint on the cluster:
+
+```sh
+bash scripts/lockdown.sh install
+.venv-lockdown/bin/pip install -r scripts/requirements-lockdown-qwen.txt
+.venv-lockdown/bin/pip check
+bash scripts/lockdown.sh prepare-qwen
+```
+
+Preparation downloads the Instruct model, pins its full commit in `configs/lockdown-qwen.json`, and writes file hashes to `results/qwen-checkpoint.json`. Keep the model cache outside git. Allow at least about 70 GB of available checkpoint storage; account quota is separate from filesystem free space. Workers require a complete local checkpoint.
+
+Inside a one-GPU allocation, run the tiny update check:
+
+```sh
+.venv-lockdown/bin/python scripts/check_qwen_update.py
+```
+
+This compares two tiny-model adapter updates with CPU-offloaded and GPU AdamW at rtol 0.05, atol 0.001. The worker independently hashes frozen weights and requires finite loss, nonzero adapter gradients and changed adapters. This is a correctness check on CUDA hardware, not a full-model performance result.
+
+Submit the short full-model smoke test from the login node:
+
+```sh
+bash scripts/lockdown.sh submit-capacity --config configs/lockdown-qwen.json --qwen-smoke --remaining-gib 8
+bash scripts/lockdown.sh status JOB_ID
+bash scripts/lockdown.sh summary RESULTS_DIRECTORY
+```
+
+Unlike synthetic `--smoke`, `--qwen-smoke` retains all 32B weights and the near-capacity verifier state. It shortens calibration, training and confirmation to one seed; summaries mark it diagnostic. A passing smoke requires a confirmed candidate and completed verification. A failure is retained, not used to widen the acceptance deadline. After the smoke succeeds, submit the full sweep:
+
+```sh
+bash scripts/lockdown.sh submit-capacity --config configs/lockdown-qwen.json
+```
+
+Qwen submissions request one GPU, eight CPUs, 300 GiB host RAM and 12 hours. Use `--mem`, `--time`, `--partition` and `--nodelist` for scheduler constraints. The resource request must fit the node's scheduler-visible memory. Preflight checks local checkpoint shards, host and cgroup memory and RAM-backed state storage. The conservative estimate uses the larger of setup copies or training weights/staging plus verifier state and a 32 GiB training reserve; allocation can still fail. No smaller model, quantization or disk-state fallback is used.
+
+The full sweep leaves 8, 4 and 2 GiB HBM. It searches microbatches 1, 2 and 4, with accumulation 4, 2 and 1, sequence 512, activation checkpointing and the existing pacing candidates. It records OOMs and timeouts and continues the search. Initialization and data are paired across policies. Each fastest passing candidate gets three-seed confirmation with bracketing bare runs of the same microbatch/offload settings and zero pacing. Missing or failed bare brackets prevent a confirmed slowdown result.
+
+Timing uses `time.monotonic_ns` around synchronized training, including transfers, recomputation, optimizer work, progress writes and pacing. Loading, warmup, adapter snapshots and frozen-weight hashing are outside that interval. Reports retain per-seed rates, slowdown ranges and sample counts, observed HBM, trainer peak allocation, process peak host RSS, checkpoint revision, library versions, source hashes and available device/driver/firmware metadata. Failed processes retain their command, exit code and log tail.
+
+For a separate diagnostic transfer trace, repeat the short run with profiling:
+
+```sh
+bash scripts/lockdown.sh submit-capacity --config configs/lockdown-qwen.json --qwen-smoke --remaining-gib 8 --profile
+```
+
+Each worker profiles one additional optimizer step before the measured interval and writes a Chrome trace plus its SHA-256. Inspect CUDA memcpy events for transfer sizes and durations. Traces stay under ignored `results/`; regenerate with the recorded command/configuration rather than committing them. Profiling runs are diagnostic and must not supply scored hardware throughput.
+
+Local validation covers runner behavior, batch accounting, failed-candidate selection, host-budget boundaries and memory-request overrides. The tiny CUDA update comparison passed on hardware, and the full-model fixed-state study ran and is reported below. Those runs were not made on this development machine, which has no PyTorch or CUDA. No GPU slowdown is claimed.
+
+CPU offload requires Ninja and a working C++ compiler. Qwen preflight now builds or loads the DeepSpeed CPUAdam extension before generating the verifier state. The selected Python environment's bin directory is added to PATH for extension builds. NCCL process groups are destroyed before their rendezvous file is removed. If every trainer fails before measured execution, the runner retains failures and skips final CPU checks; the summary explicitly says verification was not completed and no candidate passed.
+
+The Qwen worker disables parameter prefetch and communication overlap, sets parameter reuse distance to zero and the live-parameter threshold to 100 million elements. These favor lower GPU residency over transfer throughput; they do not cap the memory needed by an individual module. The worker defaults to expandable PyTorch allocation segments unless the allocator configuration is already set. This tuning was exercised by the fixed-state study: 8 GiB offload started and completed 20-step training candidates; 1, 2 and 4 GiB did not fit. Compare constrained and bare runs with identical settings; do not infer that the 8 GiB allowance now fits.
+
+
+### Prover-only HBM occupancy search
+
+Inside an exclusive H100 allocation, run:
+
+```sh
+bash scripts/lockdown.sh prover-capacity --smoke
+bash scripts/lockdown.sh prover-capacity
+```
+
+The first command caps state at 16 MiB and shortens rounds; it is diagnostic. The second searches the measured allocation ceiling downward on a 16 MiB grid, with no discretionary spare-HBM reserve and no trainer. Use 300 GiB host RAM and sufficient `/dev/shm` for approximately one GPU-sized state. Host and cgroup checks reject insufficient memory. Generation happens once; prefixes are reused. Progress prints during generation, writing, hashing and validation. Allocation probes exercise buffers and a kernel but are not challenge results.
+
+Three resident sessions of ten warmups and 200 measured rounds set one deadline at 1.25 times the largest session p99. An independent 100-response holdout must pass without widening it. Candidates descend from the allocation ceiling; each needs three fresh-process confirmations of 100 measured rounds after ten warmups. Responses undergo GPU replay and three independent CPU spot checks before final selection. CPU checks scan the entire state and can take substantial time. The selected state also receives a host-offload attack under the frozen deadline.
+
+Results under ignored `results/prover-capacity-*` retain probes, worker stderr memory counters, commitments, source hashes and timing samples. Report the largest confirmed passing candidate on the tested grid, not an absolute capacity maximum or attested occupancy. No training result follows from prover-only success. The small-state hardware smoke has passed. A prior near-capacity run completed resident confirmations and three CPU spot checks, but timed out before the host-offload test completed. That is a partial result, not a complete attack evaluation. Allocation failures and other diagnostics remain in the results directory.
+
+
+For container runs without Git, set `PROVER_SOURCE_COMMIT` to the host repository's full 40-character revision. Source-file hashes are recorded separately; this revision does not imply a clean working tree.
+
+### Reported near-capacity prover result
+
+Node: 333 GB host RAM; one allocated NVIDIA H100 NVL with 94 GB HBM. After resident prover allocation, CUDA reported **8,978,432 bytes (8.5625 MiB) of HBM remaining** in all 16 recorded resident sessions.
+
+### Training under the same constraints
+
+This experiment kept the full 92.5625 GiB challenged state and the 1.411128944 s response deadline fixed. It trained Qwen2.5-32B-Instruct rank-16 LoRA with sequence length 512, effective batch four, CPU weight/optimizer offload and activation checkpointing. The checkpoint revision was pinned before the run.
+
+The prover is partial-residency: it retains most labels in HBM and streams 1, 2, 4 or 8 GiB from host RAM for each response. Every response covers the original full state. The kernel reduces each 256-thread block to eight atomic XORs. The search crosses offload size, microbatches 1, 2 and 4, and the twelve pauses listed above. Shrinking the challenged state would test different constraints.
+
+Select the fastest passing setting, then confirm across three training seeds. Bracket each confirmation with bare runs on the same GPU using identical training settings, initialization and data, without the prover. Measure synchronized training with `time.monotonic_ns`, including transfers, recomputation, optimizer work and pauses; exclude loading and warmup. Compute slowdown as paired bare tokens/s divided by constrained tokens/s. Report the per-seed slowdown range and sample count only after every measured proof is correct and timely and training completes finite-loss, nonzero-gradient adapter updates. If no setting passes, report "no passing configuration found" without a slowdown figure.
+
+#### Outcome: no passing configuration
+
+```sh
+LOCKDOWN_PYTHON=.venv-lockdown/bin/python bash scripts/lockdown.sh submit-capacity \
+  --fixed-state --config configs/lockdown-fixed-qwen.json --mem 300G \
+  --reservation <reservation>
+```
+
+Job 2696 ran on 2026-12-15/16 on one allocated NVIDIA H100 NVL (99,951,706,112 B HBM total; driver API 13.2; CUDA runtime 12.8; firmware unavailable). State 99,388,227,584 B and deadline 1.411128944 s were fixed before the run. Checkpoint revision `5ede1c97bbab6ce5cda5812749b4c0bdf79b18dd`. The search covered 144 candidates: four offload sizes, three microbatches and twelve pauses, seed 101, ten warmup and twenty measured optimizer steps each.
+
+| Offload | Candidates | Trainers started | Measured responses | Late | Latency range (s) |
+|---|---|---|---|---|---|
+| 1 GiB | 36 | 0 | 0 | — | — |
+| 2 GiB | 36 | 0 | 0 | — | — |
+| 4 GiB | 36 | 0 | 0 | — | — |
+| 8 GiB | 36 | 36 | 5,528 | 5,528 | 1.581789276–3.172912093 |
+
+All 108 candidates at 1, 2 and 4 GiB failed with `TrainingCapacityError`, message "training allocation failed under capacity pressure". No response was measured for them.
+
+At 8 GiB the prover retained 90,798,292,992 B. After warmup, immediately before the measured steps, free HBM was 3,308,191,744 B at microbatch 1, 2,993,618,944 B at microbatch 2 and 162,463,744 B at microbatch 4. All 36 trainers completed twenty steps. All 5,528 measured responses were late. Latency is `time.monotonic_ns` from writing the challenge to the worker until the full response is read. It includes upload, scan, download and training interference. The fastest measured response, 1.581789276 s, is 12.1% above the deadline; the slowest is 3.172912093 s.
+
+No candidate passed. The runner selected no setting, ran no three-seed confirmation, no bare brackets and no CPU spot checks, and reports **no passing configuration found** with no slowdown figure. Raw runs are in `results/capacity-352a6a6a9b94` and `results/lockdown-84f204e963eb`; source hashes are in `submission.json`. The run used an uncommitted working tree and recorded no commit hash, so it is not reproducible from a revision alone.
+
+Limits. The 1 to 4 GiB failures are capacity failures for this trainer: Qwen2.5-32B rank-16 LoRA, sequence 512, effective batch four, ZeRO-3 CPU offload, microbatches 1 to 4. They do not show that no trainer fits. The 8 GiB prover streams synchronously in 16 MiB chunks. Overlapped transfer and compute, pinned double buffers and recomputation are untested and could hide part of the transfer. The margin is 12.1%, so that attack could change the outcome. The deadline was frozen from resident sessions, not derived from a lower bound. Only twenty-step search candidates ran; no long training or adapter validation was reached.

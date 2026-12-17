@@ -1,3 +1,4 @@
+mod stream_hash;
 mod drsample;
 mod gpu;
 #[allow(dead_code)]
