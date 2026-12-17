@@ -632,7 +632,10 @@ def comparison_report(
     else:
         prover_free = memory["challenged"]["free_bytes"] - state_bytes
     covered = coverage(state_bytes, total, prover_free)
-    baseline_mean = sum(x["elapsed_ns"] for x in timings[:2]) / 2
+    baseline_mean = sum(
+        x["elapsed_ns"] / x.get("repeats", 1) for x in timings[:2]
+    ) / 2
+    challenged_elapsed = t["elapsed_ns"] / t.get("repeats", 1)
     cpu_checked = [r for r in rounds if "cpu_correct" in r]
     training_ok = training is None or (
         training["inference_covered_training"]
@@ -676,12 +679,17 @@ def comparison_report(
         "runs": [
             {
                 "elapsed_s": x["elapsed_ns"] / 1e9,
+                "repeats": x.get("repeats", 1),
+                "per_repeat_elapsed_s": x["elapsed_ns"] / x.get("repeats", 1) / 1e9,
                 "output_tokens_per_s": x["generated_tokens"] / (x["elapsed_ns"] / 1e9),
             }
             for x in timings
         ],
-        "elapsed_ratios": [t["elapsed_ns"] / x["elapsed_ns"] for x in timings[:2]],
-        "inference_slowdown": t["elapsed_ns"] / baseline_mean,
+        "elapsed_ratios": [
+            challenged_elapsed / (x["elapsed_ns"] / x.get("repeats", 1))
+            for x in timings[:2]
+        ],
+        "inference_slowdown": challenged_elapsed / baseline_mean,
     }
     if training is not None:
         report["training"] = training
