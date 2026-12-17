@@ -1,0 +1,38 @@
+{
+  "model": "Qwen/Qwen2.5-32B-Instruct",
+  "corpus": "workloads/qwen200.json",
+  "state_bytes": null,
+  "reserve_bytes": 3221225472,
+  "gpu_memory_utilization": 0.8,
+  "challenge_interval_s": 1,
+  "challenge_jitter_fraction": 0.5,
+  "challenge_timeout_s": 10,
+  "deadline_ns": null,
+  "deadline_file": null,
+  "cpu_spot_checks": 3,
+  "calibration": {
+    "blocks": 3,
+    "warmup_rounds": 5,
+    "min_rounds_per_block": 10,
+    "multiplier": 1.25,
+    "repeats": 3
+  },
+  "max_tokens": 128,
+  "seed": 0,
+  "training_reserve_bytes": 6442450944,
+  "training": {
+    "workload": "qwen_lora",
+    "model": "Qwen/Qwen2.5-32B-Instruct",
+    "revision": "5ede1c97bbab6ce5cda5812749b4c0bdf79b18dd",
+    "microbatch": 4,
+    "accumulation": 4,
+    "sequence": 512,
+    "warmup_steps": 10,
+    "steps": 20,
+    "learning_rate": 0.0001,
+    "pause_ms": 0,
+    "inference_repeats": 20,
+    "python": ".venv-lockdown/bin/python",
+    "timeout_s": 7200
+  }
+}
