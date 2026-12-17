@@ -1,0 +1,65 @@
+{
+  "state_bytes": 99388227584,
+  "setup_seed": "0000000000000000000000000000000000000000000000000000000000000000",
+  "calibration_sessions": 3,
+  "calibration_rounds": 200,
+  "calibration_warmups": 10,
+  "idle_holdout_rounds": 100,
+  "deadline_multiplier": 1.25,
+  "response_timeout_s": 30,
+  "cpu_spot_checks": 3,
+  "seeds": [
+    0,
+    1,
+    2
+  ],
+  "training": {
+    "layers": 8,
+    "hidden": 512,
+    "heads": 8,
+    "ff": 2048,
+    "vocab": 8192,
+    "sequence": 512,
+    "microbatch": 1,
+    "accumulation": 4,
+    "warmup_steps": 10,
+    "steps": 200,
+    "learning_rate": 0.0001,
+    "pause_ms": 0,
+    "workload": "qwen_lora",
+    "model": "Qwen/Qwen2.5-32B-Instruct",
+    "revision": "5ede1c97bbab6ce5cda5812749b4c0bdf79b18dd",
+    "search_microbatches": [
+      1,
+      2,
+      4
+    ]
+  },
+  "pacing": {
+    "pause_ms": [
+      0,
+      0.25,
+      0.5,
+      1,
+      2,
+      4,
+      8,
+      16,
+      32,
+      64,
+      128,
+      256
+    ]
+  },
+  "fixed_deadline_ns": 1411128944,
+  "deadline_source": "1.25 times the largest nearest-rank p99 of three 200-response resident sessions on the 99388227584-byte state; frozen before this experiment",
+  "offload_bytes": [
+    1073741824,
+    2147483648,
+    4294967296,
+    8589934592
+  ],
+  "search_steps": 20,
+  "capacity_mode": true,
+  "worker_reserve_bytes": 0
+}

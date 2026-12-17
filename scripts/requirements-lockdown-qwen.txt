@@ -1,0 +1,5 @@
+-r requirements-lockdown.txt
+transformers==4.55.2
+peft==0.17.1
+deepspeed==0.18.2
+ninja==1.11.1.4
