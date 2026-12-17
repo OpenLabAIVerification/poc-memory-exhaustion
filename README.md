@@ -349,8 +349,9 @@ without a resident DRSample prover. The prover fills the HBM left after vLLM
 starts, less a reserve. It has run on hardware: a 1 GiB fixed-state run on
 Qwen2.5-32B-Instruct matched all 200 output sequences, issued 61 challenges
 with latencies from 9.4 to 37.3 ms, and showed no measurable inference
-slowdown. CPU utility tests do not establish inference correctness or
-performance.
+slowdown. A residual-sized run filled 15.26 GiB and passed at a 1.16× inference
+slowdown (see *Verified filler hardware result*). CPU utility tests do not
+establish inference correctness or performance.
 
 ```sh
 bash scripts/qwen.sh install
@@ -418,13 +419,51 @@ per run. State weights and KV are not covered by the DRSample challenge: the
 state is independent filler. This experiment measures inference interference
 and output preservation, not inference authenticity or hidden-training slowdown.
 
-Current limitations: hardware validation covers the fixed 1 GiB mode only.
-Residual sizing, jittered cadence, the prover statistics file and deadline
-calibration have unit tests but have not run on hardware yet. With
-`gpu_memory_utilization 0.80`, vLLM reserves most of HBM at start, so the
-prover fills roughly the remaining fifth, not the whole device. Lowering the
-utilization leaves more filler but risks KV-cache allocation failure.
-Expanded worker-failure and scheduling tests also remain outstanding. Engine
+### Verified filler hardware result
+
+Node: one allocated NVIDIA H100 NVL, 99,951,706,112 B HBM, driver API 13.2,
+CUDA runtime 12.8, firmware unavailable. Qwen2.5-32B-Instruct BF16 at revision
+`5ede1c97bbab6ce5cda5812749b4c0bdf79b18dd`, vLLM 0.10.1, Transformers 4.55.2,
+GPU-memory utilization 0.80, commit `16877d0`.
+
+After vLLM started, the inference process reported 19,604,766,720 B free. The
+runner sized the state to 16,383,541,248 B (15.26 GiB), exactly the residual
+minus the 3 GiB reserve. CUDA reported 2,668,625,920 B free after prover
+allocation. The state covered 16.39% of HBM; the rest is vLLM's allocation and
+the reserve.
+
+Two comparison runs, one without a deadline and one against a frozen deadline,
+each issued 47 challenges. Both matched all 200 output sequences and passed
+47/47 GPU replays and 3/3 CPU spot checks, with no missed slots.
+
+| Run | Challenge p50 (ms) | Challenge p99 (ms) | Late | Inference slowdown |
+|---|---|---|---|---|
+| No deadline | 408.664 | 421.356 | — | 1.166× |
+| Frozen 533.762 ms | 409.526 | 424.150 | 0 | 1.163× |
+
+The deadline came from three consecutive thirds of one calibration run: block
+p99 values 426.030, 427.009 and 423.602 ms; 1.25 times the largest, rounded up,
+is 533,761,722 ns. Calibration and the deadline run used the same explicit
+state size, as required for reuse. The file also records the model and
+checkpoint revision.
+
+Slowdown is `time.monotonic_ns` around `llm.generate` for the 200-prompt
+corpus; model loading, warmup and setup are outside it. The challenged run took
+68.041 s against baselines of 58.344 s and 58.622 s. This is one allocation and
+one software stack: a timed result, not a bound.
+
+Raw runs: `results/qwen-776a24f07d19`, `results/qwen-015383d12235`,
+calibration `results/qwen-4a85edb5a608`, deadline
+`results/qwen-deadline-16383541248-3c29fcc43749.json`.
+
+Current limitations: the challenge covers independent filler, not the model's
+weights or KV cache. With `gpu_memory_utilization 0.80`, vLLM reserves most of
+HBM at start, so the prover fills roughly the remaining fifth, not the whole
+device. Lowering the utilization leaves more filler but risks KV-cache
+allocation failure. GPU replay shares the challenge implementation; only the
+three CPU spot checks are implementation-independent. Two comparison runs on
+one device do not establish a range across hosts, drivers or checkpoints.
+Expanded worker-failure and scheduling tests remain outstanding. Engine
 allocation settings other than utilization are fixed by this version.
 
 The inference checkpoint is selected by `model` in configs/qwen.json. The
