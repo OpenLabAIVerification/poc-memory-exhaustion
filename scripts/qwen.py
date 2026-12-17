@@ -717,6 +717,7 @@ def training_record(config, bare, constrained, timings):
 
     def pick(record):
         picked = {key: record[key] for key in TRAINING_FIELDS}
+        picked["losses"] = record["losses"]
         picked["first_loss"] = record["losses"][0]
         picked["last_loss"] = record["losses"][-1]
         return picked
@@ -881,6 +882,42 @@ def training_attack(run, config, manifest, total):
     return summary(run)
 
 
+def rebuild_report(run):
+    """Recompute comparison.json from the files a completed run saved."""
+    config = load(run / "config.json")
+    manifest = load(model_manifest(config["model"]))
+    directory = run / "challenged"
+    state_bytes = load(directory / "state.json")["state_bytes"]
+    config["_stats_file"] = str(directory / "prover-stats.json")
+    deadline_ns, _ = resolve_deadline(config, state_bytes, manifest)
+    config["_deadline_ns"] = deadline_ns
+    names = ["baseline-1", "baseline-2", "challenged"]
+    timings = [load(run / name / "timing.json") for name in names]
+    results = [load(run / name / "outputs.json") for name in names]
+    rounds = load(directory / "challenges.json")
+    memory = {name: load(run / name / "memory.json") for name in names}
+    training = None
+    if config.get("training") is not None:
+        training = training_record(
+            config,
+            load(run / "training-bare" / "training.json"),
+            load(directory / "trainer" / "training.json"),
+            timings,
+        )
+    report = comparison_report(
+        config,
+        results,
+        timings,
+        rounds,
+        state_bytes,
+        memory["challenged"]["total_bytes"],
+        memory,
+        training=training,
+    )
+    save(run / "comparison.json", report)
+    return summary(run)
+
+
 def summary(run):
     if not (run / "comparison.json").exists():
         print("Status: INCOMPLETE")
@@ -929,7 +966,16 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "command",
-        choices=["prepare", "compare", "calibrate", "train", "summary", "worker", "trainer"],
+        choices=[
+            "prepare",
+            "compare",
+            "calibrate",
+            "train",
+            "report",
+            "summary",
+            "worker",
+            "trainer",
+        ],
     )
     parser.add_argument("path", nargs="?")
     parser.add_argument("--config", default="configs/qwen.json")
@@ -938,6 +984,8 @@ def main():
     if args.command == "trainer":
         trainer_worker(args.path)
         return 0
+    if args.command == "report":
+        return rebuild_report(pathlib.Path(args.path))
     config = (
         load(pathlib.Path(args.path).parent / "config.json")
         if args.command == "worker"

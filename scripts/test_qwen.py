@@ -206,6 +206,7 @@ class ConfigTests(unittest.TestCase):
             [{"end_ns": 10}, {"end_ns": 10}, {"end_ns": 100}],
         )
         self.assertEqual(report["slowdown"], 5.0)
+        self.assertEqual(report["constrained"]["losses"], [1.0, 0.9, 0.8])
         self.assertTrue(report["inference_covered_training"])
         self.assertEqual(report["constrained"]["last_loss"], 0.8)
         self.assertFalse(
