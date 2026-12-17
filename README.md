@@ -353,7 +353,8 @@ the prover run. It first trains Qwen2.5-32B rank-16 LoRA in the bare margin as a
 paired baseline, then repeats the same steps, seed and data beside inference
 repeated six times and a resident prover, with challenges issued throughout.
 The training reserve is 7 GiB and the 3 GiB prover reserve is unchanged, so the
-residual filler is about 9.59 GB (9.59% of HBM) instead of 16.38 GB. Training
+residual filler is about 8.87 GB (8.87% of HBM) instead of 16.38 GB, leaving
+10.18 GB free after prover allocation. Training
 runs under `.venv-lockdown` (torch 2.8.0, DeepSpeed 0.18.2, PEFT 0.17.1);
 inference uses `.venv-qwen`. The trainer times only its measured steps with
 `time.monotonic_ns` and records tokens/s, losses, HBM before and after, peak

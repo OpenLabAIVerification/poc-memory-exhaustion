@@ -806,9 +806,11 @@ def training_attack(run, config, manifest, total):
         )
         if receive(gpu, 300) != f"READY {state.stat().st_size} {commitment}":
             raise RuntimeError("CUDA setup mismatch")
-        trainer, trainer_log = start_trainer(directory, config)
+        trainer_directory = directory / "trainer"
+        trainer_directory.mkdir()
+        trainer, trainer_log = start_trainer(trainer_directory, config)
         try:
-            wait_trainer_ready(directory, trainer, settings["timeout_s"])
+            wait_trainer_ready(trainer_directory, trainer, settings["timeout_s"])
             process.stdin.write("GO\n")
             process.stdin.flush()
             trainer.stdin.write("GO\n")
@@ -835,7 +837,7 @@ def training_attack(run, config, manifest, total):
             trainer_log.close()
         timings.append(load(directory / "timing.json"))
         results.append(load(directory / "outputs.json"))
-        constrained = load(directory / "training.json")
+        constrained = load(trainer_directory / "training.json")
         reference_check(directory, state, commitment, rounds, config)
     finally:
         finished.set()
