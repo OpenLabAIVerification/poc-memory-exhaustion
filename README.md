@@ -407,6 +407,40 @@ Raw run: `results/qwen-a13d85380b63`; calibration run
 `results/qwen-deadline-8867348480-9aafc372753a.json`. Rebuild the report from
 the saved files with `bash scripts/qwen.sh report RESULTS_DIRECTORY`.
 
+#### Tighter training margin
+
+A second configuration cut the training margin from 7 GiB to 6 GiB
+(`configs/qwen-32b-train-tight.json`, source commit `f5b22b3`). The state grew
+to 9,941,090,304 B (9.95% of HBM) and free HBM after prover allocation fell to
+9,111,076,864 B. The trainer entered the timed window with 691,404,800 B free
+and ended with 456,523,776 B, so it fitted with about 0.46 GB unused.
+
+| Training margin | State (GB) | State % HBM | Free at trainer start (GB) | Training slowdown |
+|---:|---:|---:|---:|---:|
+| 7 GiB | 8.867 | 8.87 | 1.765 | 2.495× |
+| 6 GiB | 9.941 | 9.95 | 0.691 | 2.536× |
+
+The 6 GiB run trained 20 steps, microbatch 4, in 1132.601 s at 144.376
+tokens/s; the bare paired run took 446.684 s at 366.075 tokens/s. Its deadline
+came from calibration of the same state without training: block p99 values
+190.658, 213.064 and 212.094 ms over one inference run; 1.25 times the largest,
+rounded up, is 266,330,617 ns. The run issued 1,262 challenges, replayed all
+1,262 correctly, passed 3/3 CPU spot checks, matched all 200 outputs, and had
+latency p50 190.190 ms, p99 223.031 ms, range 80.812–234.124 ms, with no late
+response and no missed slot. Inference ran 20 repeats in 1498.976 s, 74.949 s
+per repeat, a 1.293× slowdown.
+
+State sizes are rounded to 32 bytes; the binding constraint is the trainer's
+allocation, not rounding. Adding 1.074 GB of prover state and removing 1.074 GB
+of free HBM raised the training slowdown only from 2.495× to 2.536× (+1.6%).
+Challenge scan contention is a small term; inference contention dominates.
+Another roughly 0.3 GB of state would leave less than the trainer's observed
+headroom and risks allocation failure.
+
+Raw tight run: `results/qwen-b03cb18288cb`; calibration run
+`results/qwen-0378d2e8a181`; deadline
+`results/qwen-deadline-9941090304-978e5f048185.json`.
+
 Limitations: one seed and one device. The deadline is calibrated with inference
 and the prover but without training, matching a verifier that does not model
 the attacker's workload. Training intensity is fixed; no pause or pacing search
